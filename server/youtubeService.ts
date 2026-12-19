@@ -115,9 +115,46 @@ function getValidatedCookiesPath(): string | null {
 
 interface ParsedCookieInfo {
   header: string | null;
-  source: 'YT_COOKIES' | 'YT_COOKIES_PATH' | 'none';
+  rawNetscape: string | null;
+  source: 'YT_COOKIES_B64' | 'YT_COOKIES' | 'YT_COOKIES_PATH' | 'none';
   looksLikeHashOnly: boolean;
   hasSessionCookies: boolean;
+  hasSapisid: boolean;
+}
+
+function normalizeEscapedNewlines(raw: string): string {
+  const trimmed = raw.trim();
+  // Support env values pasted with literal "\n" or "\t" escapes
+  if (!trimmed.includes('\n') && (trimmed.includes('\\n') || trimmed.includes('\\t'))) {
+    return trimmed.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\t/g, '\t');
+  }
+  return trimmed;
+}
+
+function maybeDecodeBase64CookiePayload(raw: string): string | null {
+  const compact = raw.replace(/\s+/g, '');
+  if (compact.length < 40 || compact.includes(';') || compact.includes('=')) {
+    // Base64 often ends with "=" padding only; reject cookie headers that have "=" in the middle
+    const eqIndex = compact.indexOf('=');
+    if (compact.includes(';') || (eqIndex !== -1 && eqIndex < compact.length - 2)) {
+      return null;
+    }
+  }
+  if (!/^[A-Za-z0-9+/=_-]+$/.test(compact)) return null;
+  try {
+    const normalized = compact.replace(/-/g, '+').replace(/_/g, '/');
+    const decoded = Buffer.from(normalized, 'base64').toString('utf8').trim();
+    if (
+      decoded.includes('# Netscape') ||
+      decoded.includes('youtube.com\t') ||
+      /(?:^|;\s*)(?:SAPISID|SID|__Secure-3PSID|__Secure-3PAPISID|LOGIN_INFO)=/i.test(decoded)
+    ) {
+      return decoded;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function parseNetscapeCookiesToHeader(content: string): string {
@@ -140,7 +177,9 @@ function parseNetscapeCookiesToHeader(content: string): string {
 
     const name = parts[5].trim();
     const value = parts[6].trim();
-    if (!name || !value || seen.has(name)) continue;
+    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value) || seen.has(name)) {
+      continue;
+    }
 
     seen.add(name);
     pairs.push(`${name}=${value}`);
@@ -149,91 +188,175 @@ function parseNetscapeCookiesToHeader(content: string): string {
   return pairs.join('; ');
 }
 
-function loadYouTubeCookies(): ParsedCookieInfo {
-  const rawPathEnv = process.env.YT_COOKIES_PATH?.trim() || '';
-  const rawHeaderEnv = process.env.YT_COOKIES?.trim() || '';
+function parseCookieHeaderValue(header: string, name: string): string | null {
+  const parts = header.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      return part.slice(idx + 1).trim() || null;
+    }
+  }
+  return null;
+}
 
+function ensureSapisidForInnertube(cookieHeader: string): string {
+  if (parseCookieHeaderValue(cookieHeader, 'SAPISID')) return cookieHeader;
+  const fallback =
+    parseCookieHeaderValue(cookieHeader, '__Secure-1PAPISID') ||
+    parseCookieHeaderValue(cookieHeader, '__Secure-3PAPISID') ||
+    parseCookieHeaderValue(cookieHeader, 'APISID');
+  if (fallback) {
+    return `${cookieHeader}; SAPISID=${fallback}`;
+  }
+  return cookieHeader;
+}
+
+function analyzeParsedCookie(
+  rawText: string,
+  source: 'YT_COOKIES_B64' | 'YT_COOKIES' | 'YT_COOKIES_PATH'
+): ParsedCookieInfo {
+  const text = normalizeEscapedNewlines(rawText);
   const checkHashOnly = (val: string) =>
     /^(?:SAPISID(?:1P|3P)?HASH)\b/i.test(val.trim()) && !val.includes(';');
 
-  if (rawHeaderEnv) {
-    if (checkHashOnly(rawHeaderEnv)) {
-      return {
-        header: null,
-        source: 'YT_COOKIES',
-        looksLikeHashOnly: true,
-        hasSessionCookies: false,
-      };
-    }
-    const header = rawHeaderEnv.replace(/^cookie:\s*/i, '').trim();
-    const hasSession = /(?:^|;\s*)(?:SAPISID|SID|__Secure-1PSID|__Secure-3PSID)=/i.test(header);
+  if (!text) {
     return {
-      header: header || null,
-      source: 'YT_COOKIES',
+      header: null,
+      rawNetscape: null,
+      source,
       looksLikeHashOnly: false,
-      hasSessionCookies: hasSession,
+      hasSessionCookies: false,
+      hasSapisid: false,
     };
   }
 
-  if (rawPathEnv) {
-    if (checkHashOnly(rawPathEnv)) {
-      return {
-        header: null,
-        source: 'YT_COOKIES_PATH',
-        looksLikeHashOnly: true,
-        hasSessionCookies: false,
-      };
+  if (checkHashOnly(text)) {
+    return {
+      header: null,
+      rawNetscape: null,
+      source,
+      looksLikeHashOnly: true,
+      hasSessionCookies: false,
+      hasSapisid: false,
+    };
+  }
+
+  const netscapeHeader = parseNetscapeCookiesToHeader(text);
+  const isNetscape = Boolean(netscapeHeader);
+  const header = (isNetscape ? netscapeHeader : text.replace(/^cookie:\s*/i, '').trim()) || null;
+  const hasSessionCookies = Boolean(
+    header &&
+      /(?:^|;\s*)(?:SAPISID|SID|__Secure-1PSID|__Secure-3PSID|__Secure-1PAPISID|__Secure-3PAPISID)=/i.test(
+        header
+      )
+  );
+  const hasSapisid = Boolean(
+    header &&
+      /(?:^|;\s*)(?:SAPISID|__Secure-1PAPISID|__Secure-3PAPISID)=/i.test(header)
+  );
+
+  return {
+    header,
+    rawNetscape: isNetscape ? text : null,
+    source,
+    looksLikeHashOnly: false,
+    hasSessionCookies,
+    hasSapisid,
+  };
+}
+
+function loadYouTubeCookies(): ParsedCookieInfo {
+  const rawB64Env = process.env.YT_COOKIES_B64?.trim() || '';
+  const rawHeaderEnv = process.env.YT_COOKIES?.trim() || '';
+  const rawPathEnv = process.env.YT_COOKIES_PATH?.trim() || '';
+
+  if (rawB64Env) {
+    const decoded = maybeDecodeBase64CookiePayload(rawB64Env);
+    if (decoded) {
+      return analyzeParsedCookie(decoded, 'YT_COOKIES_B64');
     }
+    return analyzeParsedCookie(rawB64Env, 'YT_COOKIES_B64');
+  }
+
+  if (rawHeaderEnv) {
+    const decoded = maybeDecodeBase64CookiePayload(rawHeaderEnv);
+    if (decoded) {
+      return analyzeParsedCookie(decoded, 'YT_COOKIES');
+    }
+    return analyzeParsedCookie(rawHeaderEnv, 'YT_COOKIES');
+  }
+
+  if (rawPathEnv) {
     const cookiesFile = getValidatedCookiesPath();
     if (cookiesFile) {
       try {
         const content = fs.readFileSync(cookiesFile, 'utf8');
-        if (checkHashOnly(content)) {
-          return {
-            header: null,
-            source: 'YT_COOKIES_PATH',
-            looksLikeHashOnly: true,
-            hasSessionCookies: false,
-          };
-        }
-        const netscapeHeader = parseNetscapeCookiesToHeader(content);
-        const header = netscapeHeader || content.replace(/^cookie:\s*/i, '').trim();
-        const hasSession = /(?:^|;\s*)(?:SAPISID|SID|__Secure-1PSID|__Secure-3PSID)=/i.test(header);
-        return {
-          header: header || null,
-          source: 'YT_COOKIES_PATH',
-          looksLikeHashOnly: false,
-          hasSessionCookies: hasSession,
-        };
+        return analyzeParsedCookie(content, 'YT_COOKIES_PATH');
       } catch {
         return {
           header: null,
+          rawNetscape: null,
           source: 'YT_COOKIES_PATH',
           looksLikeHashOnly: false,
           hasSessionCookies: false,
+          hasSapisid: false,
         };
       }
+    }
+    // Fall back to analyzing raw text in case the user pasted cookies directly into YT_COOKIES_PATH
+    const decoded = maybeDecodeBase64CookiePayload(rawPathEnv);
+    if (decoded) {
+      return analyzeParsedCookie(decoded, 'YT_COOKIES_PATH');
+    }
+    if (
+      /^(?:SAPISID(?:1P|3P)?HASH)\b/i.test(rawPathEnv) ||
+      rawPathEnv.includes(';') ||
+      rawPathEnv.includes('\t')
+    ) {
+      return analyzeParsedCookie(rawPathEnv, 'YT_COOKIES_PATH');
     }
   }
 
   return {
     header: null,
+    rawNetscape: null,
     source: 'none',
     looksLikeHashOnly: false,
     hasSessionCookies: false,
+    hasSapisid: false,
   };
 }
 
-function writeTempNetscapeCookies(jobDir: string, cookieHeader: string): string {
+function writeTempNetscapeCookies(jobDir: string, cookieInfo: ParsedCookieInfo): string | null {
+  if (!cookieInfo.header && !cookieInfo.rawNetscape) return null;
   const outPath = path.join(jobDir, 'cookies.tmp.txt');
+
+  if (cookieInfo.rawNetscape) {
+    const cleanLines = ['# Netscape HTTP Cookie File'];
+    for (const rawLine of cookieInfo.rawNetscape.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+      const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
+      const parts = clean.split('\t');
+      if (parts.length < 7) continue;
+      const domain = parts[0].toLowerCase();
+      if (!domain.includes('youtube.com') && !domain.includes('google.com')) continue;
+      cleanLines.push(rawLine.trim());
+    }
+    fs.writeFileSync(outPath, cleanLines.join('\n') + '\n', { mode: 0o600 });
+    return outPath;
+  }
+
   const expires = Math.floor(Date.now() / 1000) + 86_400;
   const lines = ['# Netscape HTTP Cookie File'];
-  for (const chunk of cookieHeader.split(';')) {
+  for (const chunk of (cookieInfo.header || '').split(';')) {
     const eq = chunk.indexOf('=');
     if (eq === -1) continue;
     const name = chunk.slice(0, eq).trim();
     const value = chunk.slice(eq + 1).trim();
-    if (!name || !value) continue;
+    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value)) continue;
     lines.push(`.youtube.com\tTRUE\t/\tTRUE\t${expires}\t${name}\t${value}`);
   }
   fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
@@ -575,11 +698,12 @@ async function downloadStreamToFile(url: string, outPath: string, maxBytes: numb
   }
 }
 
-async function resolveInnertubeCandidates(videoId: string): Promise<
-  Array<{ yt: Innertube; info: any; clientType: ClientType }>
-> {
+async function runWithInnertubeClients<T>(
+  videoId: string,
+  handler: (yt: Innertube, info: any, clientType: ClientType) => Promise<T | null>
+): Promise<T> {
   const cookieInfo = loadYouTubeCookies();
-  const cookie = cookieInfo.header || undefined;
+  const cookie = cookieInfo.header ? ensureSapisidForInnertube(cookieInfo.header) : undefined;
 
   const clients: ClientType[] = cookie
     ? [
@@ -599,18 +723,21 @@ async function resolveInnertubeCandidates(videoId: string): Promise<
         ClientType.WEB,
       ];
 
-  const candidates: Array<{ yt: Innertube; info: any; clientType: ClientType }> = [];
   let lastError = 'No se pudo obtener información del video en YouTube.';
   let sawUnplayableFormatList = false;
+  let sawCompatibleCandidate = false;
 
   for (const clientType of clients) {
     try {
+      const useCookie =
+        Boolean(cookie) &&
+        (clientType === ClientType.WEB ||
+          clientType === ClientType.MWEB ||
+          clientType === ClientType.TV);
       const yt = await Innertube.create({
         client_type: clientType,
         generate_session_locally: true,
-        ...(cookie && (clientType === ClientType.WEB || clientType === ClientType.MWEB || clientType === ClientType.TV)
-          ? { cookie }
-          : {}),
+        ...(useCookie ? { cookie } : {}),
       });
       const info = await yt.getBasicInfo(videoId);
       const status = info.playability_status?.status;
@@ -632,17 +759,25 @@ async function resolveInnertubeCandidates(videoId: string): Promise<
         continue;
       }
 
-      candidates.push({ yt, info, clientType });
-      // Return early as soon as we have a client with genuinely playable URLs/ciphers
-      return candidates;
+      sawCompatibleCandidate = true;
+      const result = await handler(yt, info, clientType);
+      if (result !== null) {
+        return result;
+      }
     } catch (err: any) {
       lastError = err?.message || lastError;
     }
   }
 
-  if (sawUnplayableFormatList) {
+  if (sawUnplayableFormatList && !sawCompatibleCandidate) {
     throw new Error(
-      'YouTube devolvió formatos protegidos sin URL directa (requiere yt-dlp o cookies de sesión válidas en formato Netscape).'
+      'YouTube devolvió formatos protegidos sin URL directa (requiere yt-dlp o cookies de sesión válidas de www.youtube.com).'
+    );
+  }
+
+  if (sawCompatibleCandidate) {
+    throw new Error(
+      'YouTube devolvió formatos que no se pudieron descifrar o descargar desde este servidor. Instala yt-dlp o exporta cookies frescas desde www.youtube.com (no solo LOGIN_INFO).'
     );
   }
 
@@ -658,9 +793,7 @@ async function runYtDlpDownload(
   let cookiesPath = getValidatedCookiesPath();
   if (!cookiesPath) {
     const cookieInfo = loadYouTubeCookies();
-    if (cookieInfo.source === 'YT_COOKIES' && cookieInfo.header) {
-      cookiesPath = writeTempNetscapeCookies(jobDir, cookieInfo.header);
-    }
+    cookiesPath = writeTempNetscapeCookies(jobDir, cookieInfo);
   }
   const outputTemplate = path.join(jobDir, 'source.%(ext)s');
 
@@ -708,19 +841,26 @@ function buildFriendlyDownloadError(rawMessage: string, caps: MediaCapabilities)
 
   if (cookieInfo.looksLikeHashOnly) {
     return (
-      'El valor configurado en `YT_COOKIES_PATH` / `YT_COOKIES` parece ser un header `SAPISIDHASH`, no cookies reales. ' +
-      'Exporta un archivo `cookies.txt` en formato Netscape desde tu navegador (por ejemplo con la extensión "Get cookies.txt LOCALLY") ' +
-      'o pega la cabecera `Cookie:` completa (`SID=...; SAPISID=...; __Secure-1PSID=...`).'
+      'El valor configurado en `YT_COOKIES` / `YT_COOKIES_PATH` parece ser un header `SAPISIDHASH`, no cookies reales. ' +
+      'Usa el convertidor de `cookies.txt` en la pestaña *Ajustes* del panel para generar una sola línea `YT_COOKIES` o `YT_COOKIES_B64` lista para Altare.'
+    );
+  }
+
+  if (cookieInfo.source !== 'none' && cookieInfo.header && !cookieInfo.hasSessionCookies) {
+    return (
+      'Las cookies configuradas parecen incompletas (por ejemplo solo `LOGIN_INFO` o cookies sin sesión). ' +
+      'Exporta las cookies completas desde *www.youtube.com* en escritorio (incluyendo `SAPISID` / `__Secure-3PAPISID`, `SID` / `__Secure-3PSID` y `LOGIN_INFO`).'
     );
   }
 
   if (
     msg.includes('No valid URL to decipher') ||
-    msg.includes('formatos protegidos sin URL directa')
+    msg.includes('formatos protegidos sin URL directa') ||
+    msg.includes('no se pudieron descifrar o descargar')
   ) {
     return (
-      'YouTube no entregó una URL descargable para este servidor (suele ocurrir cuando falta `yt-dlp` o las cookies no son válidas/están expiradas). ' +
-      'Exporta `cookies.txt` en formato Netscape (con `SID`, `SAPISID`, `__Secure-1PSID`, NO `SAPISIDHASH`) o usa el bot con `yt-dlp` instalado.'
+      'YouTube no entregó una URL descargable para este servidor (suele ocurrir cuando falta `yt-dlp` o las cookies son parciales/expiradas). ' +
+      'Exporta `cookies.txt` desde *www.youtube.com* y pégalo en `YT_COOKIES_B64` (usando el convertidor de la pestaña *Ajustes*), o instala `yt-dlp`.'
     );
   }
 
@@ -728,11 +868,11 @@ function buildFriendlyDownloadError(rawMessage: string, caps: MediaCapabilities)
     if (!caps.ytDlp) {
       return (
         'YouTube bloqueó la petición desde esta IP como verificación anti-bot. ' +
-        'Usa un archivo `cookies.txt` válido en `YT_COOKIES_PATH` (formato Netscape) o ejecuta el bot en Termux con `pkg install -y ffmpeg yt-dlp`.'
+        'Exporta tus cookies desde *www.youtube.com* (con `SAPISID`, `SID` y `LOGIN_INFO`), conviértelas en *Ajustes* a `YT_COOKIES_B64` para Altare, o ejecuta el bot en Termux con `pkg install -y ffmpeg yt-dlp`.'
       );
     }
     return (
-      'YouTube solicitó verificación anti-bot para esta IP. Asegúrate de que `YT_COOKIES_PATH` apunte a un archivo `cookies.txt` vigente en formato Netscape.'
+      'YouTube solicitó verificación anti-bot para esta IP. Verifica que `YT_COOKIES_B64`, `YT_COOKIES` o `YT_COOKIES_PATH` tengan cookies vigentes de *www.youtube.com*.'
     );
   }
   return msg;
@@ -863,9 +1003,7 @@ async function downloadVideoWithInnertube(
   jobDir: string,
   hasFfmpeg: boolean
 ): Promise<string> {
-  const candidates = await resolveInnertubeCandidates(videoId);
-
-  for (const { yt, info } of candidates) {
+  return runWithInnertubeClients(videoId, async (yt, info) => {
     const basicDur = Number(info.basic_info?.duration || 0);
     if (basicDur > MAX_VIDEO_SECONDS) {
       throw new Error(
@@ -876,59 +1014,93 @@ async function downloadVideoWithInnertube(
     const combinedFormats: any[] = (info.streaming_data?.formats || []).filter(hasPlayableUrl);
     const adaptiveFormats: any[] = (info.streaming_data?.adaptive_formats || []).filter(hasPlayableUrl);
 
-    const mp4Combined =
-      combinedFormats.find((f) => String(f.mime_type || '').includes('video/mp4')) ||
-      combinedFormats[0];
+    if (hasFfmpeg) {
+      const sortByHeight = (a: any, b: any) => {
+        const ah = Number(a.height || 0);
+        const bh = Number(b.height || 0);
+        const aOk = ah > 0 && ah <= 720 ? 0 : 1;
+        const bOk = bh > 0 && bh <= 720 ? 0 : 1;
+        if (aOk !== bOk) return aOk - bOk;
+        return aOk === 0 ? bh - ah : ah - bh;
+      };
 
-    const adaptiveVideo = adaptiveFormats
-      .filter(
-        (f) =>
-          f.has_video &&
-          !f.has_audio &&
-          String(f.mime_type || '').includes('video/mp4') &&
-          String(f.mime_type || '').includes('avc1') &&
-          Number(f.height || 0) <= 720
-      )
-      .sort((a, b) => Number(b.height || 0) - Number(a.height || 0))[0];
+      const preferredVideos = [
+        ...adaptiveFormats
+          .filter(
+            (f) =>
+              f.has_video &&
+              !f.has_audio &&
+              String(f.mime_type || '').includes('video/mp4') &&
+              String(f.mime_type || '').includes('avc1')
+          )
+          .sort(sortByHeight),
+        ...adaptiveFormats
+          .filter((f) => f.has_video && !f.has_audio)
+          .sort(sortByHeight),
+      ];
 
-    const adaptiveAudio = adaptiveFormats
-      .filter((f) => !f.has_video && f.has_audio && String(f.mime_type || '').includes('audio/mp4'))
-      .sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0))[0];
+      const preferredAudios = [
+        ...adaptiveFormats
+          .filter(
+            (f) => !f.has_video && f.has_audio && String(f.mime_type || '').includes('audio/mp4')
+          )
+          .sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0)),
+        ...adaptiveFormats
+          .filter((f) => !f.has_video && f.has_audio)
+          .sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0)),
+      ];
 
-    if (hasFfmpeg && adaptiveVideo && adaptiveAudio) {
-      const [vUrl, aUrl] = await Promise.all([
-        safeDecipherFormat(adaptiveVideo, yt.session.player),
-        safeDecipherFormat(adaptiveAudio, yt.session.player),
-      ]);
+      const adaptiveVideo = preferredVideos[0];
+      const adaptiveAudio = preferredAudios[0];
 
-      if (vUrl && aUrl) {
-        const vPath = path.join(jobDir, 'v.mp4');
-        const aPath = path.join(jobDir, 'a.m4a');
-        const muxPath = path.join(jobDir, 'mux.mp4');
-        await Promise.all([
-          downloadStreamToFile(vUrl, vPath, MAX_MEDIA_BYTES),
-          downloadStreamToFile(aUrl, aPath, MAX_MEDIA_BYTES),
+      if (adaptiveVideo && adaptiveAudio) {
+        const [vUrl, aUrl] = await Promise.all([
+          safeDecipherFormat(adaptiveVideo, yt.session.player),
+          safeDecipherFormat(adaptiveAudio, yt.session.player),
         ]);
-        await execFileAsync(
-          'ffmpeg',
-          ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', muxPath],
-          { timeout: 60_000 }
-        );
-        return muxPath;
+
+        if (vUrl && aUrl) {
+          const vExt = String(adaptiveVideo.mime_type || '').includes('webm') ? 'webm' : 'mp4';
+          const aExt = String(adaptiveAudio.mime_type || '').includes('webm') ? 'webm' : 'm4a';
+          const vPath = path.join(jobDir, `v.${vExt}`);
+          const aPath = path.join(jobDir, `a.${aExt}`);
+          await Promise.all([
+            downloadStreamToFile(vUrl, vPath, MAX_MEDIA_BYTES),
+            downloadStreamToFile(aUrl, aPath, MAX_MEDIA_BYTES),
+          ]);
+          const bothMp4Avc =
+            vExt === 'mp4' &&
+            aExt === 'm4a' &&
+            String(adaptiveVideo.mime_type || '').includes('avc1');
+          const muxPath = path.join(jobDir, bothMp4Avc ? 'mux.mp4' : 'mux.mkv');
+          await execFileAsync(
+            'ffmpeg',
+            bothMp4Avc
+              ? ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', muxPath]
+              : ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', muxPath],
+            { timeout: 60_000 }
+          );
+          return muxPath;
+        }
       }
     }
 
-    if (mp4Combined) {
-      const url = await safeDecipherFormat(mp4Combined, yt.session.player);
-      if (url) {
-        const out = path.join(jobDir, 'combined.mp4');
-        await downloadStreamToFile(url, out, MAX_MEDIA_BYTES);
-        return out;
-      }
-    }
-  }
+    const sortedCombined = [
+      ...combinedFormats.filter((f) => String(f.mime_type || '').includes('video/mp4')),
+      ...combinedFormats.filter((f) => !String(f.mime_type || '').includes('video/mp4')),
+    ];
 
-  throw new Error('No se encontró un flujo de video MP4 compatible en YouTube.');
+    for (const fmt of sortedCombined) {
+      const url = await safeDecipherFormat(fmt, yt.session.player);
+      if (!url) continue;
+      const ext = String(fmt.mime_type || '').includes('webm') ? 'webm' : 'mp4';
+      const out = path.join(jobDir, `combined.${ext}`);
+      await downloadStreamToFile(url, out, MAX_MEDIA_BYTES);
+      return out;
+    }
+
+    return null;
+  });
 }
 
 /**
@@ -1029,9 +1201,7 @@ export async function downloadYouTubeVoiceNote(queryOrUrl: string): Promise<Down
 }
 
 async function downloadAudioWithInnertube(videoId: string, jobDir: string): Promise<string> {
-  const candidates = await resolveInnertubeCandidates(videoId);
-
-  for (const { yt, info } of candidates) {
+  return runWithInnertubeClients(videoId, async (yt, info) => {
     const basicDur = Number(info.basic_info?.duration || 0);
     if (basicDur > MAX_AUDIO_SECONDS) {
       throw new Error(
@@ -1059,9 +1229,7 @@ async function downloadAudioWithInnertube(videoId: string, jobDir: string): Prom
       await downloadStreamToFile(url, outPath, MAX_MEDIA_BYTES);
       return outPath;
     }
-  }
 
-  throw new Error(
-    'YouTube devolvió formatos protegidos sin URL directa (requiere yt-dlp o cookies de sesión válidas en formato Netscape).'
-  );
+    return null;
+  });
 }

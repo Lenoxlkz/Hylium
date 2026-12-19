@@ -7,6 +7,9 @@ import {
   Copy,
   AlertTriangle,
   Globe,
+  FileKey2,
+  Upload,
+  Trash2,
 } from 'lucide-react';
 import type { BotPublicStatus, BotSettings } from '../types/bot';
 
@@ -32,6 +35,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [savedBanner, setSavedBanner] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [cookieInput, setCookieInput] = useState('');
+  const [cookieError, setCookieError] = useState<string | null>(null);
+  const [cookieResult, setCookieResult] = useState<{
+    count: number;
+    hasSapisid: boolean;
+    hasSid: boolean;
+    hasLoginInfo: boolean;
+    hasExactDesktopSapisid: boolean;
+    headerLine: string;
+    b64Line: string;
+    domains: string[];
+  } | null>(null);
 
   useEffect(() => {
     setBotName(settings.botName);
@@ -81,6 +96,110 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     navigator.clipboard.writeText(text);
     setCopiedKey(id);
     setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  const toUtf8Base64 = (text: string): string => {
+    const bytes = new TextEncoder().encode(text);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  };
+
+  const parseCookiesLocally = (raw: string) => {
+    setCookieError(null);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setCookieResult(null);
+      return;
+    }
+
+    if (/^(?:SAPISID(?:1P|3P)?HASH)\b/i.test(trimmed) && !trimmed.includes(';')) {
+      setCookieResult(null);
+      setCookieError(
+        'Eso es una cabecera Authorization temporal (SAPISIDHASH), no un archivo cookies.txt.'
+      );
+      return;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const keptLines = ['# Netscape HTTP Cookie File'];
+    const pairs: string[] = [];
+    const names = new Set<string>();
+    const domainSet = new Set<string>();
+
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+      const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
+      const parts = clean.split('\t');
+      if (parts.length < 7) continue;
+
+      const domain = parts[0].toLowerCase();
+      if (!domain.includes('youtube.com') && !domain.includes('google.com')) continue;
+
+      const expires = Number(parts[4] || 0);
+      if (expires > 0 && expires < nowSec) continue;
+
+      const name = parts[5].trim();
+      const value = parts[6].trim();
+      if (!name || !value || names.has(name)) continue;
+
+      names.add(name);
+      domainSet.add(domain);
+      keptLines.push(line);
+      pairs.push(`${name}=${value}`);
+    }
+
+    if (pairs.length === 0) {
+      setCookieResult(null);
+      setCookieError(
+        'No se encontraron cookies vigentes de youtube.com en formato Netscape (separadas por tabulaciones).'
+      );
+      return;
+    }
+
+    const cleanNetscape = keptLines.join('\n') + '\n';
+    const headerValue = pairs.join('; ');
+    setCookieResult({
+      count: pairs.length,
+      hasSapisid:
+        names.has('SAPISID') || names.has('__Secure-1PAPISID') || names.has('__Secure-3PAPISID'),
+      hasExactDesktopSapisid: names.has('SAPISID'),
+      hasSid: names.has('SID') || names.has('__Secure-1PSID') || names.has('__Secure-3PSID'),
+      hasLoginInfo: names.has('LOGIN_INFO'),
+      headerLine: `YT_COOKIES=${headerValue}`,
+      b64Line: `YT_COOKIES_B64=${toUtf8Base64(cleanNetscape)}`,
+      domains: Array.from(domainSet),
+    });
+  };
+
+  const handleCookieFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 512 * 1024) {
+      setCookieError('El archivo es demasiado grande (máximo 512 KB).');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      setCookieInput(content);
+      parseCookiesLocally(content);
+    };
+    reader.onerror = () => {
+      setCookieError('No se pudo leer el archivo localmente en tu navegador.');
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const clearCookieConverter = () => {
+    setCookieInput('');
+    setCookieResult(null);
+    setCookieError(null);
   };
 
   const termuxSnippet = `pkg update && pkg upgrade -y\npkg install -y git nodejs-lts ffmpeg yt-dlp cloudflared termux-api\ngit clone <TU_REPO_GITHUB>\ncd <CARPETA_REPO>\nnpm install\nnpm run build\nnpm run start:termux`;
@@ -350,6 +469,140 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </pre>
           </div>
         </div>
+      </div>
+
+      {/* Local-only YouTube cookies.txt converter for Altare */}
+      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.6)] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-bold text-white">
+            <FileKey2 className="w-4 h-4 text-[#2ee6a8]" />
+            <span>Convertir cookies.txt a una sola línea para Altare</span>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            100% local en tu navegador · no se sube ni guarda
+          </span>
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed">
+          Sube el archivo <code className="font-mono text-white">cookies.txt</code> (exportado desde{' '}
+          <strong className="text-white">www.youtube.com</strong> en escritorio con <em>Get cookies.txt LOCALLY</em>) o pégalo abajo.
+          Genera una línea lista para pegar en Altare (<em>&quot;pega un archivo .env en un campo de nombre&quot;</em>).
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-white hover:bg-slate-700 border border-slate-600/70 transition cursor-pointer">
+            <Upload className="w-3.5 h-3.5 text-[#2ee6a8]" />
+            <span>Seleccionar cookies.txt</span>
+            <input
+              type="file"
+              accept=".txt,text/plain"
+              onChange={handleCookieFileChange}
+              className="hidden"
+            />
+          </label>
+          {(cookieInput || cookieResult) && (
+            <button
+              type="button"
+              onClick={clearCookieConverter}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white bg-slate-900 border border-slate-700/80 transition cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Limpiar</span>
+            </button>
+          )}
+        </div>
+
+        <textarea
+          value={cookieInput}
+          onChange={(e) => {
+            setCookieInput(e.target.value);
+            parseCookiesLocally(e.target.value);
+          }}
+          placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;..."
+          rows={3}
+          spellCheck={false}
+          className="w-full bg-slate-950/85 border border-slate-800 rounded-2xl px-3.5 py-2.5 text-[11px] font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-[#2ee6a8]"
+        />
+
+        {cookieError && (
+          <div className="p-3 rounded-xl bg-red-950/40 border border-[#ff4d6a]/40 text-xs text-[#ff4d6a] flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{cookieError}</span>
+          </div>
+        )}
+
+        {cookieResult && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-3 text-[11px] font-mono">
+              <span className="text-[#2ee6a8]">{cookieResult.count} cookies vigentes</span>
+              <span className={cookieResult.hasSapisid ? 'text-[#2ee6a8]' : 'text-[#ff4d6a]'}>
+                {cookieResult.hasSapisid ? '✓' : '✗'} SAPISID/3PAPISID
+              </span>
+              <span className={cookieResult.hasSid ? 'text-[#2ee6a8]' : 'text-[#ff4d6a]'}>
+                {cookieResult.hasSid ? '✓' : '✗'} SID/3PSID
+              </span>
+              <span className={cookieResult.hasLoginInfo ? 'text-[#2ee6a8]' : 'text-amber-300'}>
+                {cookieResult.hasLoginInfo ? '✓' : '!'} LOGIN_INFO
+              </span>
+            </div>
+
+            {!cookieResult.hasExactDesktopSapisid && (
+              <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-500/40 text-xs text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+                <span>
+                  Este archivo parece venir de <code className="font-mono">m.youtube.com</code> (no incluye <code className="font-mono">SAPISID</code> ni <code className="font-mono">SID</code>).
+                  El bot intentará usarlo, pero es mucho más fiable exportar desde <strong className="text-white">www.youtube.com</strong> en escritorio (o activar vista de escritorio en el navegador).
+                </span>
+              </div>
+            )}
+
+            <div className="rounded-2xl bg-slate-950/85 border border-slate-800 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-white">
+                  Opción 1 (recomendada para Altare): <code className="font-mono text-[#2ee6a8]">YT_COOKIES_B64</code>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copySnippet('yt_b64', cookieResult.b64Line)}
+                  className="text-[11px] font-mono text-[#dceaff] hover:text-white flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {copiedKey === 'yt_b64' ? (
+                    <Check className="w-3 h-3 text-[#2ee6a8]" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>{copiedKey === 'yt_b64' ? 'Copiado' : 'Copiar .env'}</span>
+                </button>
+              </div>
+              <div className="text-[10px] font-mono text-slate-400 break-all line-clamp-2 select-all">
+                {cookieResult.b64Line}
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-slate-950/85 border border-slate-800 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-white">
+                  Opción 2 (alternativa): <code className="font-mono text-[#dceaff]">YT_COOKIES</code>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copySnippet('yt_hdr', cookieResult.headerLine)}
+                  className="text-[11px] font-mono text-[#dceaff] hover:text-white flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {copiedKey === 'yt_hdr' ? (
+                    <Check className="w-3 h-3 text-[#2ee6a8]" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>{copiedKey === 'yt_hdr' ? 'Copiado' : 'Copiar .env'}</span>
+                </button>
+              </div>
+              <div className="text-[10px] font-mono text-slate-400 break-all line-clamp-2 select-all">
+                {cookieResult.headerLine}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

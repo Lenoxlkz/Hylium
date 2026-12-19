@@ -166,7 +166,7 @@ Sí, este proyecto corre perfectamente en plataformas de hosting para bots como 
   - **Build command:** `npm run build`
   - **Start command:** `npm run start:prod` *(NO uses `node server.ts` directamente en producción; `start:prod` ejecuta `dist-server/server.js` y compila automáticamente si falta `dist-server`)*
 - **Almacenamiento persistente:** monta o conserva la carpeta `./data` (o define `SQLITE_DB_PATH` en una ruta persistente) para no perder la sesión de WhatsApp ni tus comandos al redesplegar.
-- **Nota sobre YouTube en cloud:** para usar `!ytv` / `!yta` necesitas `ffmpeg` (y opcionalmente `yt-dlp`). Como YouTube suele pedir verificación anti-bot en IPs de servidores cloud, usa `YT_COOKIES_PATH` (ruta a un archivo Netscape `cookies.txt` exportado desde el navegador) o `YT_COOKIES` (el valor completo de la cabecera `Cookie:`). **No uses** `SAPISIDHASH`, `SAPISID1PHASH` ni `SAPISID3PHASH`: son cabeceras `Authorization` temporales, no cookies.
+- **Nota sobre YouTube en cloud:** para usar `!ytv` / `!yta` necesitas `ffmpeg` (y opcionalmente `yt-dlp`). Como YouTube suele pedir verificación anti-bot en IPs cloud, usa `YT_COOKIES_B64` (una sola línea Base64 ideal para Altare; puedes generarla con el convertidor local en la pestaña **Ajustes**), `YT_COOKIES` (cabecera `Cookie:`), o `YT_COOKIES_PATH` (ruta a un archivo Netscape `cookies.txt`). Exporta desde **www.youtube.com** en escritorio (no `m.youtube.com` ni `SAPISIDHASH`).
 
 ---
 
@@ -187,9 +187,10 @@ YT_MAX_AUDIO_SECONDS=1500
 YT_MAX_MEDIA_MB=55
 YT_COOKIES_PATH=""
 YT_COOKIES=""
+YT_COOKIES_B64=""
 ```
 
-> **Tip sobre cookies de YouTube:** exporta `cookies.txt` en formato **Netscape** (por ejemplo con la extensión *Get cookies.txt LOCALLY* con sesión iniciada en YouTube) para `YT_COOKIES_PATH`, o pega la cadena completa de la cabecera `Cookie:` (`SID=...; HSID=...; SAPISID=...; __Secure-1PSID=...`) en `YT_COOKIES`. Los valores `SAPISIDHASH`, `SAPISID1PHASH` y `SAPISID3PHASH` no funcionan.
+> **Tip sobre cookies de YouTube:** exporta `cookies.txt` en formato **Netscape** desde **`www.youtube.com`** en escritorio (por ejemplo con *Get cookies.txt LOCALLY*) para que incluya `SAPISID`, `SID` y `LOGIN_INFO`. Si tu hosting (como Altare) solo acepta variables de texto en una línea, usa el convertidor **100% local** en la pestaña **Ajustes** del panel para copiar `YT_COOKIES_B64=...` directo. Los valores `SAPISIDHASH`, `SAPISID1PHASH` y `SAPISID3PHASH` no funcionan.
 
 ---
 
