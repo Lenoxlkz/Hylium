@@ -3,10 +3,89 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import yts from 'yt-search';
-import { Innertube, ClientType } from 'youtubei.js';
+import { Innertube, ClientType, Platform } from 'youtubei.js';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * youtubei.js v18 ships a throwing stub for Platform.shim.eval.
+ * Register a restricted node:vm sandbox (no process/fs/require/fetch, bounded timeout)
+ * so YouTube `n`-parameter and `signature_cipher` URL deciphering works natively on Node.
+ */
+let jsEvaluatorReady = false;
+function ensureYouTubeJsEvaluator(): void {
+  if (jsEvaluatorReady) return;
+  jsEvaluatorReady = true;
+
+  Platform.shim.eval = async (data: { output?: string }, env: Record<string, unknown>) => {
+    const rawOutput = String(data?.output || '');
+    if (!rawOutput) {
+      throw new Error('Script vacío del reproductor de YouTube.');
+    }
+
+    const argsCall = `process(${JSON.stringify(env?.n ?? '')}, ${JSON.stringify(
+      env?.sp ?? ''
+    )}, ${JSON.stringify(env?.sig ?? '')})`;
+
+    // youtubei.js v18 appends `return process(...)` at the end of `data.output`.
+    const wrapped = /\breturn\s+process\s*\(/.test(rawOutput)
+      ? `(function() {\n${rawOutput}\n})();`
+      : `(function() {\n${rawOutput}\nreturn typeof process === "function" ? ${argsCall} : {};\n})();`;
+
+    const sandbox: Record<string, unknown> = {
+      URL,
+      URLSearchParams,
+      encodeURI,
+      decodeURI,
+      encodeURIComponent,
+      decodeURIComponent,
+      TextEncoder,
+      TextDecoder,
+      atob: globalThis.atob,
+      btoa: globalThis.btoa,
+      Date,
+      Math,
+      RegExp,
+      JSON,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      Error,
+      TypeError,
+      RangeError,
+      SyntaxError,
+      parseInt,
+      parseFloat,
+      isNaN,
+      isFinite,
+      Map,
+      Set,
+      WeakMap,
+      WeakSet,
+      Symbol,
+      ArrayBuffer,
+      DataView,
+      Uint8Array,
+      Uint16Array,
+      Uint32Array,
+      Int8Array,
+      Int16Array,
+      Int32Array,
+      Float32Array,
+      Float64Array,
+      console: { log() {}, warn() {}, error() {}, info() {} },
+    };
+
+    const result = vm.runInNewContext(wrapped, sandbox, { timeout: 3000 });
+    return result;
+  };
+}
+
+ensureYouTubeJsEvaluator();
 
 const ALLOWED_YT_HOSTS = new Set([
   'youtube.com',
@@ -369,13 +448,15 @@ function hasPlayableUrl(fmt: any): boolean {
 
 async function safeDecipherFormat(fmt: any, player: any): Promise<string | null> {
   if (!hasPlayableUrl(fmt)) return null;
+  ensureYouTubeJsEvaluator();
   if (typeof fmt.decipher === 'function') {
     try {
       const resolved = await fmt.decipher(player);
       if (typeof resolved === 'string' && /^https?:\/\//i.test(resolved)) {
         return resolved;
       }
-    } catch {
+    } catch (err: any) {
+      console.warn('[YouTube] decipher fallo:', err?.message || err);
       if (typeof fmt.url === 'string' && /^https?:\/\//i.test(fmt.url)) {
         return fmt.url;
       }
@@ -631,7 +712,22 @@ async function extractVideoFrameJpeg(mp4Path: string, thumbPath: string): Promis
   return undefined;
 }
 
-async function downloadStreamToFile(url: string, outPath: string, maxBytes: number): Promise<void> {
+function getUserAgentForClient(clientType?: ClientType): string {
+  if (clientType === ClientType.IOS) {
+    return 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+  }
+  if (clientType === ClientType.WEB || clientType === ClientType.TV) {
+    return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  }
+  return 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+}
+
+async function downloadStreamToFile(
+  url: string,
+  outPath: string,
+  maxBytes: number,
+  clientType?: ClientType
+): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);
 
@@ -639,8 +735,8 @@ async function downloadStreamToFile(url: string, outPath: string, maxBytes: numb
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+        'User-Agent': getUserAgentForClient(clientType),
+        Accept: '*/*',
       },
     });
     if (!res.ok || !res.body) {
@@ -702,8 +798,12 @@ async function runWithInnertubeClients<T>(
   videoId: string,
   handler: (yt: Innertube, info: any, clientType: ClientType) => Promise<T | null>
 ): Promise<T> {
+  ensureYouTubeJsEvaluator();
   const cookieInfo = loadYouTubeCookies();
   const cookie = cookieInfo.header ? ensureSapisidForInnertube(cookieInfo.header) : undefined;
+  console.log(
+    `[YouTube] init videoId=${videoId} cookieSource=${cookieInfo.source} hasSession=${cookieInfo.hasSessionCookies} hasSapisid=${cookieInfo.hasSapisid}`
+  );
 
   const clients: ClientType[] = cookie
     ? [
@@ -743,6 +843,7 @@ async function runWithInnertubeClients<T>(
       const status = info.playability_status?.status;
       if (status && status !== 'OK') {
         lastError = info.playability_status?.reason || `YouTube devolvió estado: ${status}`;
+        console.warn(`[YouTube] client=${clientType} status=${status} reason=${lastError}`);
         continue;
       }
 
@@ -750,10 +851,14 @@ async function runWithInnertubeClients<T>(
       const adaptive: any[] = info.streaming_data?.adaptive_formats || [];
       const allFormats = [...formats, ...adaptive];
       if (allFormats.length === 0) {
+        console.warn(`[YouTube] client=${clientType} sin streaming_data`);
         continue;
       }
 
       const playable = allFormats.filter(hasPlayableUrl);
+      console.log(
+        `[YouTube] client=${clientType} status=OK combined=${formats.length} adaptive=${adaptive.length} playable=${playable.length}`
+      );
       if (playable.length === 0) {
         sawUnplayableFormatList = true;
         continue;
@@ -764,8 +869,10 @@ async function runWithInnertubeClients<T>(
       if (result !== null) {
         return result;
       }
+      console.warn(`[YouTube] client=${clientType} no devolvió un archivo descargable`);
     } catch (err: any) {
       lastError = err?.message || lastError;
+      console.warn(`[YouTube] client=${clientType} error=${lastError}`);
     }
   }
 
@@ -1003,7 +1110,7 @@ async function downloadVideoWithInnertube(
   jobDir: string,
   hasFfmpeg: boolean
 ): Promise<string> {
-  return runWithInnertubeClients(videoId, async (yt, info) => {
+  return runWithInnertubeClients(videoId, async (yt, info, clientType) => {
     const basicDur = Number(info.basic_info?.duration || 0);
     if (basicDur > MAX_VIDEO_SECONDS) {
       throw new Error(
@@ -1050,37 +1157,42 @@ async function downloadVideoWithInnertube(
           .sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0)),
       ];
 
-      const adaptiveVideo = preferredVideos[0];
-      const adaptiveAudio = preferredAudios[0];
+      const topVideos = preferredVideos.slice(0, 3);
+      const topAudios = preferredAudios.slice(0, 2);
 
-      if (adaptiveVideo && adaptiveAudio) {
-        const [vUrl, aUrl] = await Promise.all([
-          safeDecipherFormat(adaptiveVideo, yt.session.player),
-          safeDecipherFormat(adaptiveAudio, yt.session.player),
-        ]);
+      for (const adaptiveVideo of topVideos) {
+        const vUrl = await safeDecipherFormat(adaptiveVideo, yt.session.player);
+        if (!vUrl) continue;
 
-        if (vUrl && aUrl) {
-          const vExt = String(adaptiveVideo.mime_type || '').includes('webm') ? 'webm' : 'mp4';
-          const aExt = String(adaptiveAudio.mime_type || '').includes('webm') ? 'webm' : 'm4a';
-          const vPath = path.join(jobDir, `v.${vExt}`);
-          const aPath = path.join(jobDir, `a.${aExt}`);
-          await Promise.all([
-            downloadStreamToFile(vUrl, vPath, MAX_MEDIA_BYTES),
-            downloadStreamToFile(aUrl, aPath, MAX_MEDIA_BYTES),
-          ]);
-          const bothMp4Avc =
-            vExt === 'mp4' &&
-            aExt === 'm4a' &&
-            String(adaptiveVideo.mime_type || '').includes('avc1');
-          const muxPath = path.join(jobDir, bothMp4Avc ? 'mux.mp4' : 'mux.mkv');
-          await execFileAsync(
-            'ffmpeg',
-            bothMp4Avc
-              ? ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', muxPath]
-              : ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', muxPath],
-            { timeout: 60_000 }
-          );
-          return muxPath;
+        for (const adaptiveAudio of topAudios) {
+          const aUrl = await safeDecipherFormat(adaptiveAudio, yt.session.player);
+          if (!aUrl) continue;
+
+          try {
+            const vExt = String(adaptiveVideo.mime_type || '').includes('webm') ? 'webm' : 'mp4';
+            const aExt = String(adaptiveAudio.mime_type || '').includes('webm') ? 'webm' : 'm4a';
+            const vPath = path.join(jobDir, `v.${vExt}`);
+            const aPath = path.join(jobDir, `a.${aExt}`);
+            await Promise.all([
+              downloadStreamToFile(vUrl, vPath, MAX_MEDIA_BYTES, clientType),
+              downloadStreamToFile(aUrl, aPath, MAX_MEDIA_BYTES, clientType),
+            ]);
+            const bothMp4Avc =
+              vExt === 'mp4' &&
+              aExt === 'm4a' &&
+              String(adaptiveVideo.mime_type || '').includes('avc1');
+            const muxPath = path.join(jobDir, bothMp4Avc ? 'mux.mp4' : 'mux.mkv');
+            await execFileAsync(
+              'ffmpeg',
+              bothMp4Avc
+                ? ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', muxPath]
+                : ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', muxPath],
+              { timeout: 60_000 }
+            );
+            return muxPath;
+          } catch (dlErr: any) {
+            console.warn(`[YouTube] client=${clientType} adaptive dl fallo:`, dlErr?.message || dlErr);
+          }
         }
       }
     }
@@ -1093,10 +1205,14 @@ async function downloadVideoWithInnertube(
     for (const fmt of sortedCombined) {
       const url = await safeDecipherFormat(fmt, yt.session.player);
       if (!url) continue;
-      const ext = String(fmt.mime_type || '').includes('webm') ? 'webm' : 'mp4';
-      const out = path.join(jobDir, `combined.${ext}`);
-      await downloadStreamToFile(url, out, MAX_MEDIA_BYTES);
-      return out;
+      try {
+        const ext = String(fmt.mime_type || '').includes('webm') ? 'webm' : 'mp4';
+        const out = path.join(jobDir, `combined.${ext}`);
+        await downloadStreamToFile(url, out, MAX_MEDIA_BYTES, clientType);
+        return out;
+      } catch (dlErr: any) {
+        console.warn(`[YouTube] client=${clientType} combined dl fallo:`, dlErr?.message || dlErr);
+      }
     }
 
     return null;
@@ -1201,7 +1317,7 @@ export async function downloadYouTubeVoiceNote(queryOrUrl: string): Promise<Down
 }
 
 async function downloadAudioWithInnertube(videoId: string, jobDir: string): Promise<string> {
-  return runWithInnertubeClients(videoId, async (yt, info) => {
+  return runWithInnertubeClients(videoId, async (yt, info, clientType) => {
     const basicDur = Number(info.basic_info?.duration || 0);
     if (basicDur > MAX_AUDIO_SECONDS) {
       throw new Error(
@@ -1225,9 +1341,13 @@ async function downloadAudioWithInnertube(videoId: string, jobDir: string): Prom
     for (const fmt of audioCandidates) {
       const url = await safeDecipherFormat(fmt, yt.session.player);
       if (!url) continue;
-      const outPath = path.join(jobDir, 'audio-source.bin');
-      await downloadStreamToFile(url, outPath, MAX_MEDIA_BYTES);
-      return outPath;
+      try {
+        const outPath = path.join(jobDir, 'audio-source.bin');
+        await downloadStreamToFile(url, outPath, MAX_MEDIA_BYTES, clientType);
+        return outPath;
+      } catch (dlErr: any) {
+        console.warn(`[YouTube] client=${clientType} audio dl fallo:`, dlErr?.message || dlErr);
+      }
     }
 
     return null;
