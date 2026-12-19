@@ -155,14 +155,15 @@ Cloudflare mostrará una URL temporal tipo `https://xxxx-xxxx.trycloudflare.com`
 
 ---
 
-## Despliegue en servidor cloud con GitHub automático (4 GB RAM / Node.js)
+## Despliegue en servidor cloud con GitHub automático (Altare / 4 GB RAM / Node.js)
 
-Sí, este proyecto corre perfectamente en plataformas de hosting para bots (como servidores de **4 GB RAM / 10 GB disco / vCPU 125%** que leen tu repo de GitHub automáticamente):
+Sí, este proyecto corre perfectamente en plataformas de hosting para bots como **Altare** (4 GB RAM / 10 GB disco / vCPU 125%) que leen tu repo de GitHub automáticamente:
 
-- **Motor y lenguaje:** Node.js **>= 20.19** (compila TypeScript + React con Vite y `esbuild`).
+- **Motor y lenguaje:** Node.js **>= 20.19** (compila TypeScript + React con Vite y `esbuild`, usando `@whiskeysockets/baileys@7.2.0` sin dependencias `git://` para evitar el error `EALLOWGIT`).
 - **Base de datos:** usa **SQLite local (`./data/bot.sqlite`)** integrado mediante WebAssembly — no necesitas configurar Redis para que arranque.
-- **Comandos que debes configurar en la plataforma:**
-  - **Install / Build command:** `npm install && npm run build`
+- **Los 3 comandos que debes configurar en la plataforma:**
+  - **Install command:** `npm install`
+  - **Build command:** `npm run build`
   - **Start command:** `npm run start:prod` *(NO uses `node server.ts` directamente en producción; `start:prod` ejecuta `dist-server/server.js` y compila automáticamente si falta `dist-server`)*
 - **Almacenamiento persistente:** monta o conserva la carpeta `./data` (o define `SQLITE_DB_PATH` en una ruta persistente) para no perder la sesión de WhatsApp ni tus comandos al redesplegar.
 - **Nota sobre YouTube en cloud:** para usar `!ytv` / `!yta` necesitas `ffmpeg` (y opcionalmente `yt-dlp`). Como YouTube suele pedir verificación anti-bot en IPs de servidores cloud, define `YT_COOKIES_PATH` en las variables de entorno si alguna descarga se bloquea.
@@ -216,7 +217,7 @@ pm2 restart whatsapp-bot
 
 ### 3. Solución de problemas comunes
 
-- **Error `ERESOLVE` o fallo al instalar dependencias (`npm install`)**: asegúrate de tener actualizado el repo (se corrigió el conflicto de `esbuild` con `vite 8`) y de tener instalado `git` y Node.js >= 20 (`pkg install -y git nodejs-lts` en Termux), ya que `@whiskeysockets/baileys@6.7.16` descarga `libsignal-node` vía GitHub y Vite 8 requiere Node 20+. Si una app móvil antigua usa Node 18 o lanza advertencias de *peer dependencies*, usa Termux con `nodejs-lts` o ejecuta `npm install --legacy-peer-deps`.
+- **Error `EALLOWGIT` / `ERESOLVE` al instalar dependencias (`npm install`)**: actualiza tu repo a la última versión (se actualizó `@whiskeysockets/baileys` a `7.2.0` eliminando por completo las dependencias `github:` que bloquean plataformas como Altare, y se resolvió el conflicto de `esbuild` con Vite 8). Asegúrate también de usar Node.js >= 20.
 - **`npm error Missing script: "build"`**: estás un nivel arriba de la carpeta del proyecto (por ejemplo ejecutando `npm` fuera de `<CARPETA_REPO>`). Ejecuta `ls -la` y entra con `cd` a la carpeta que contiene el `package.json` real.
 - **`HTTP 404` en local o túnel**: asegúrate de que el proceso de Node esté escuchando en el puerto `3000` (`pm2 status` o `curl http://127.0.0.1:3000/api/health`) y de haber ejecutado `npm run build` antes de `npm run start:termux`.
 - **Error de sesión / dispositivo bloqueado**: en la pestaña **Vincular**, usa **Desvincular y borrar auth** para limpiar las llaves viejas en SQLite y vuelve a solicitar un nuevo Pairing Code.

@@ -23,7 +23,7 @@
     "@tailwindcss/vite": "^4.3.3",
     "@types/sql.js": "^1.16.1",
     "@vitejs/plugin-react": "^6.1.1",
-    "@whiskeysockets/baileys": "6.7.16",
+    "@whiskeysockets/baileys": "7.2.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
