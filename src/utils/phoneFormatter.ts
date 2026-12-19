@@ -1,4 +1,98 @@
-import { CountryCode, COUNTRY_CODES } from '../data/countryCodes';
+export interface CountryCode {
+  name: string;
+  code: string;
+  flag: string;
+  region: 'LATAM' | 'Norteamérica' | 'Europa' | 'Asia' | 'Oceanía' | 'África';
+}
+
+export const COUNTRY_CODES: CountryCode[] = [
+  // LATAM
+  { name: 'Costa Rica', code: '+506', flag: '🇨🇷', region: 'LATAM' },
+  { name: 'México', code: '+52', flag: '🇲🇽', region: 'LATAM' },
+  { name: 'Colombia', code: '+57', flag: '🇨🇴', region: 'LATAM' },
+  { name: 'Argentina', code: '+54', flag: '🇦🇷', region: 'LATAM' },
+  { name: 'Chile', code: '+56', flag: '🇨🇱', region: 'LATAM' },
+  { name: 'Perú', code: '+51', flag: '🇵🇪', region: 'LATAM' },
+  { name: 'Venezuela', code: '+58', flag: '🇻🇪', region: 'LATAM' },
+  { name: 'Ecuador', code: '+593', flag: '🇪🇨', region: 'LATAM' },
+  { name: 'Guatemala', code: '+502', flag: '🇬🇹', region: 'LATAM' },
+  { name: 'Honduras', code: '+504', flag: '🇭🇳', region: 'LATAM' },
+  { name: 'El Salvador', code: '+503', flag: '🇸🇻', region: 'LATAM' },
+  { name: 'Nicaragua', code: '+505', flag: '🇳🇮', region: 'LATAM' },
+  { name: 'Panamá', code: '+507', flag: '🇵🇦', region: 'LATAM' },
+  { name: 'República Dominicana', code: '+1', flag: '🇩🇴', region: 'LATAM' },
+  { name: 'Puerto Rico', code: '+1', flag: '🇵🇷', region: 'LATAM' },
+  { name: 'Uruguay', code: '+598', flag: '🇺🇾', region: 'LATAM' },
+  { name: 'Paraguay', code: '+595', flag: '🇵🇾', region: 'LATAM' },
+  { name: 'Bolivia', code: '+591', flag: '🇧🇴', region: 'LATAM' },
+  { name: 'Brasil', code: '+55', flag: '🇧🇷', region: 'LATAM' },
+  { name: 'Cuba', code: '+53', flag: '🇨🇺', region: 'LATAM' },
+
+  // Norteamérica
+  { name: 'Estados Unidos', code: '+1', flag: '🇺🇸', region: 'Norteamérica' },
+  { name: 'Canadá', code: '+1', flag: '🇨🇦', region: 'Norteamérica' },
+
+  // Europa
+  { name: 'España', code: '+34', flag: '🇪🇸', region: 'Europa' },
+  { name: 'Reino Unido', code: '+44', flag: '🇬🇧', region: 'Europa' },
+  { name: 'Francia', code: '+33', flag: '🇫🇷', region: 'Europa' },
+  { name: 'Alemania', code: '+49', flag: '🇩🇪', region: 'Europa' },
+  { name: 'Italia', code: '+39', flag: '🇮🇹', region: 'Europa' },
+  { name: 'Portugal', code: '+351', flag: '🇵🇹', region: 'Europa' },
+  { name: 'Países Bajos', code: '+31', flag: '🇳🇱', region: 'Europa' },
+  { name: 'Bélgica', code: '+32', flag: '🇧🇪', region: 'Europa' },
+  { name: 'Suiza', code: '+41', flag: '🇨🇭', region: 'Europa' },
+  { name: 'Austria', code: '+43', flag: '🇦🇹', region: 'Europa' },
+  { name: 'Suecia', code: '+46', flag: '🇸🇪', region: 'Europa' },
+  { name: 'Noruega', code: '+47', flag: '🇳🇴', region: 'Europa' },
+  { name: 'Dinamarca', code: '+45', flag: '🇩🇰', region: 'Europa' },
+  { name: 'Finlandia', code: '+358', flag: '🇫🇮', region: 'Europa' },
+  { name: 'Irlanda', code: '+353', flag: '🇮🇪', region: 'Europa' },
+  { name: 'Polonia', code: '+48', flag: '🇵🇱', region: 'Europa' },
+  { name: 'República Checa', code: '+420', flag: '🇨🇿', region: 'Europa' },
+  { name: 'Rumania', code: '+40', flag: '🇷🇴', region: 'Europa' },
+  { name: 'Grecia', code: '+30', flag: '🇬🇷', region: 'Europa' },
+  { name: 'Hungría', code: '+36', flag: '🇭🇺', region: 'Europa' },
+  { name: 'Ucrania', code: '+380', flag: '🇺🇦', region: 'Europa' },
+  { name: 'Turquía', code: '+90', flag: '🇹🇷', region: 'Europa' },
+  { name: 'Croacia', code: '+385', flag: '🇭🇷', region: 'Europa' },
+  { name: 'Eslovaquia', code: '+421', flag: '🇸🇰', region: 'Europa' },
+  { name: 'Bulgaria', code: '+359', flag: '🇧🇬', region: 'Europa' },
+  { name: 'Serbia', code: '+381', flag: '🇷🇸', region: 'Europa' },
+  { name: 'Rusia', code: '+7', flag: '🇷🇺', region: 'Europa' },
+
+  // Asia
+  { name: 'Japón', code: '+81', flag: '🇯🇵', region: 'Asia' },
+  { name: 'Corea del Sur', code: '+82', flag: '🇰🇷', region: 'Asia' },
+  { name: 'China', code: '+86', flag: '🇨🇳', region: 'Asia' },
+  { name: 'India', code: '+91', flag: '🇮🇳', region: 'Asia' },
+  { name: 'Indonesia', code: '+62', flag: '🇮🇩', region: 'Asia' },
+  { name: 'Filipinas', code: '+63', flag: '🇵🇭', region: 'Asia' },
+  { name: 'Vietnam', code: '+84', flag: '🇻🇳', region: 'Asia' },
+  { name: 'Tailandia', code: '+66', flag: '🇹🇭', region: 'Asia' },
+  { name: 'Malasia', code: '+60', flag: '🇲🇾', region: 'Asia' },
+  { name: 'Singapur', code: '+65', flag: '🇸🇬', region: 'Asia' },
+  { name: 'Taiwán', code: '+886', flag: '🇹🇼', region: 'Asia' },
+  { name: 'Hong Kong', code: '+852', flag: '🇭🇰', region: 'Asia' },
+  { name: 'Pakistán', code: '+92', flag: '🇵🇰', region: 'Asia' },
+  { name: 'Bangladés', code: '+880', flag: '🇧🇩', region: 'Asia' },
+  { name: 'Emiratos Árabes Unidos', code: '+971', flag: '🇦🇪', region: 'Asia' },
+  { name: 'Arabia Saudita', code: '+966', flag: '🇸🇦', region: 'Asia' },
+  { name: 'Israel', code: '+972', flag: '🇮🇱', region: 'Asia' },
+  { name: 'Catar', code: '+974', flag: '🇶🇦', region: 'Asia' },
+
+  // Oceanía
+  { name: 'Australia', code: '+61', flag: '🇦🇺', region: 'Oceanía' },
+  { name: 'Nueva Zelanda', code: '+64', flag: '🇳🇿', region: 'Oceanía' },
+
+  // África
+  { name: 'Sudáfrica', code: '+27', flag: '🇿🇦', region: 'África' },
+  { name: 'Egipto', code: '+20', flag: '🇪🇬', region: 'África' },
+  { name: 'Marruecos', code: '+212', flag: '🇲🇦', region: 'África' },
+  { name: 'Nigeria', code: '+234', flag: '🇳🇬', region: 'África' },
+  { name: 'Kenia', code: '+254', flag: '🇰🇪', region: 'África' },
+];
+
 
 /**
  * Country Phone formatting patterns where '#' represents a digit.

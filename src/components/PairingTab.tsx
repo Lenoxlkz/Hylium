@@ -15,8 +15,9 @@ import {
   Database,
   Globe,
 } from 'lucide-react';
-import { COUNTRY_CODES, CountryCode } from '../data/countryCodes';
 import {
+  COUNTRY_CODES,
+  CountryCode,
   formatDigitsByPattern,
   detectCountryFromPlusInput,
   PHONE_FORMAT_PATTERNS,

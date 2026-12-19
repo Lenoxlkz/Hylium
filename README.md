@@ -124,11 +124,11 @@ Instala `pm2` una sola vez de forma global:
 npm install -g pm2
 ```
 
-Inicia el bot **desde la carpeta raíz del proyecto** (muy importante para que `./data/bot.sqlite` y `node_modules/sql.js/dist` se resuelvan correctamente):
+Inicia el bot **desde la carpeta raíz del proyecto** (el script `start:prod` verifica y compila `dist/` y `dist-server/server.js` automáticamente si faltan):
 
 ```bash
 cd ~/<NOMBRE_DE_LA_CARPETA>
-NODE_ENV=production pm2 start dist-server/server.js --name whatsapp-bot --cwd ~/<NOMBRE_DE_LA_CARPETA>
+pm2 start npm --name whatsapp-bot --cwd ~/<NOMBRE_DE_LA_CARPETA> -- run start:prod
 pm2 save
 ```
 
@@ -152,6 +152,20 @@ cloudflared tunnel --url http://127.0.0.1:3000
 Cloudflare mostrará una URL temporal tipo `https://xxxx-xxxx.trycloudflare.com`.
 
 > **Nota importante sobre `trycloudflare.com`:** los subdominios rápidos cambian cada vez que cierras `cloudflared`. Si cierras la terminal o el túnel cae, el subdominio dejará de existir (HTTP 404). Para tener una URL fija permanente, usa un túnel autenticado con dominio propio en Cloudflare Zero Trust (`cloudflared tunnel run <NOMBRE>`).
+
+---
+
+## Despliegue en servidor cloud con GitHub automático (4 GB RAM / Node.js)
+
+Sí, este proyecto corre perfectamente en plataformas de hosting para bots (como servidores de **4 GB RAM / 10 GB disco / vCPU 125%** que leen tu repo de GitHub automáticamente):
+
+- **Motor y lenguaje:** Node.js **>= 20.19** (compila TypeScript + React con Vite y `esbuild`).
+- **Base de datos:** usa **SQLite local (`./data/bot.sqlite`)** integrado mediante WebAssembly — no necesitas configurar Redis para que arranque.
+- **Comandos que debes configurar en la plataforma:**
+  - **Install / Build command:** `npm install && npm run build`
+  - **Start command:** `npm run start:prod` *(NO uses `node server.ts` directamente en producción; `start:prod` ejecuta `dist-server/server.js` y compila automáticamente si falta `dist-server`)*
+- **Almacenamiento persistente:** monta o conserva la carpeta `./data` (o define `SQLITE_DB_PATH` en una ruta persistente) para no perder la sesión de WhatsApp ni tus comandos al redesplegar.
+- **Nota sobre YouTube en cloud:** para usar `!ytv` / `!yta` necesitas `ffmpeg` (y opcionalmente `yt-dlp`). Como YouTube suele pedir verificación anti-bot en IPs de servidores cloud, define `YT_COOKIES_PATH` en las variables de entorno si alguna descarga se bloquea.
 
 ---
 
