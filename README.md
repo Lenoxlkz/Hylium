@@ -166,7 +166,7 @@ Sí, este proyecto corre perfectamente en plataformas de hosting para bots como 
   - **Build command:** `npm run build`
   - **Start command:** `npm run start:prod` *(NO uses `node server.ts` directamente en producción; `start:prod` ejecuta `dist-server/server.js` y compila automáticamente si falta `dist-server`)*
 - **Almacenamiento persistente:** monta o conserva la carpeta `./data` (o define `SQLITE_DB_PATH` en una ruta persistente) para no perder la sesión de WhatsApp ni tus comandos al redesplegar.
-- **Nota sobre YouTube en cloud:** para usar `!ytv` / `!yta` necesitas `ffmpeg` (y opcionalmente `yt-dlp`). Como YouTube suele pedir verificación anti-bot en IPs de servidores cloud, define `YT_COOKIES_PATH` en las variables de entorno si alguna descarga se bloquea.
+- **Nota sobre YouTube en cloud:** para usar `!ytv` / `!yta` necesitas `ffmpeg` (y opcionalmente `yt-dlp`). Como YouTube suele pedir verificación anti-bot en IPs de servidores cloud, usa `YT_COOKIES_PATH` (ruta a un archivo Netscape `cookies.txt` exportado desde el navegador) o `YT_COOKIES` (el valor completo de la cabecera `Cookie:`). **No uses** `SAPISIDHASH`, `SAPISID1PHASH` ni `SAPISID3PHASH`: son cabeceras `Authorization` temporales, no cookies.
 
 ---
 
@@ -186,7 +186,10 @@ YT_MAX_VIDEO_SECONDS=900
 YT_MAX_AUDIO_SECONDS=1500
 YT_MAX_MEDIA_MB=55
 YT_COOKIES_PATH=""
+YT_COOKIES=""
 ```
+
+> **Tip sobre cookies de YouTube:** exporta `cookies.txt` en formato **Netscape** (por ejemplo con la extensión *Get cookies.txt LOCALLY* con sesión iniciada en YouTube) para `YT_COOKIES_PATH`, o pega la cadena completa de la cabecera `Cookie:` (`SID=...; HSID=...; SAPISID=...; __Secure-1PSID=...`) en `YT_COOKIES`. Los valores `SAPISIDHASH`, `SAPISID1PHASH` y `SAPISID3PHASH` no funcionan.
 
 ---
 
