@@ -16,8 +16,10 @@ Ecosistema completo y 100% autoalojado para vincular tu cuenta de WhatsApp media
     - `!ytv <url o búsqueda>` *(alias: `!video`, `!ytmp4`)*: descarga y envía **video nativo reproducible de WhatsApp** (MP4 H.264/AAC con miniatura), nunca como documento MP4 suelto.
     - `!yta <url o búsqueda>` *(alias: `!audio`, `!voz`, `!ytmp3`)*: extrae el audio y lo envía como **Nota de Voz (PTT OGG/Opus con forma de onda)**, nunca como archivo MP3.
     - `!play <canción o video>`: busca por nombre en YouTube y lo envía directo como Nota de Voz.
+    - `!tt <enlace TikTok>` *(alias: `!tiktok`, `!ttv`, `!ttfotos`)*: descarga videos **sin marca de agua** (MP4 nativo) y publicaciones de fotos/banners como **cards verticales con scroll horizontal** (carrusel en WhatsApp).
+    - `!tta <enlace TikTok>` *(alias: `!ttaudio`, `!ttvoz`)*: extrae el audio de TikTok como **Nota de Voz (PTT)**.
   - `1.4 Utilidades`: herramientas y consultas personalizadas.
-  - `1.5 Moderación`: reglas, avisos y comandos de control.
+  - `1.5 Moderación`: `!permisos` (solo propietario) para activar/desactivar respuestas a otros, grupos o chats privados (`on`/`off`).
   - `1.6 General`: comandos varios.
 - **Panel de control en 4 pestañas**:
   1. **Vincular**: selector obligatorio de país (inicia en *No elegido* con prefijo vacío), formateo internacional y Pairing Code en tiempo real.
@@ -188,6 +190,7 @@ YT_MAX_MEDIA_MB=55
 YT_COOKIES_PATH=""
 YT_COOKIES=""
 YT_COOKIES_B64=""
+TIKTOK_COOKIES_B64=""
 ```
 
 > **Tip sobre cookies de YouTube:** exporta `cookies.txt` en formato **Netscape** desde **`www.youtube.com`** en escritorio (por ejemplo con *Get cookies.txt LOCALLY*) para que incluya `SAPISID`, `SID` y `LOGIN_INFO`. Si tu hosting (como Altare) solo acepta variables de texto en una línea, usa el convertidor **100% local** en la pestaña **Ajustes** del panel para copiar `YT_COOKIES_B64=...` directo. Los valores `SAPISIDHASH`, `SAPISID1PHASH` y `SAPISID3PHASH` no funcionan.

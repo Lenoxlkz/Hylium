@@ -79,6 +79,9 @@ export interface BotSettings {
   botName: string;
   prefix: '!' | '/';
   replySelf: boolean;
+  replyOthers: boolean;
+  replyInGroups: boolean;
+  replyInPrivate: boolean;
   autoReconnect: boolean;
   maxLogs: number;
   publicTunnelUrl: string;

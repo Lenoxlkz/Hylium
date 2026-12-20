@@ -10,6 +10,7 @@ import {
   FileKey2,
   Upload,
   Trash2,
+  Shield,
 } from 'lucide-react';
 import type { BotPublicStatus, BotSettings } from '../types/bot';
 
@@ -27,6 +28,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [botName, setBotName] = useState(settings.botName);
   const [prefix, setPrefix] = useState<'!' | '/'>(settings.prefix);
   const [replySelf, setReplySelf] = useState(settings.replySelf);
+  const [replyOthers, setReplyOthers] = useState(settings.replyOthers);
+  const [replyInGroups, setReplyInGroups] = useState(settings.replyInGroups);
+  const [replyInPrivate, setReplyInPrivate] = useState(settings.replyInPrivate);
   const [autoReconnect, setAutoReconnect] = useState(settings.autoReconnect);
   const [maxLogs, setMaxLogs] = useState(settings.maxLogs);
   const [publicTunnelUrl, setPublicTunnelUrl] = useState(settings.publicTunnelUrl);
@@ -52,6 +56,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setBotName(settings.botName);
     setPrefix(settings.prefix);
     setReplySelf(settings.replySelf);
+    setReplyOthers(settings.replyOthers);
+    setReplyInGroups(settings.replyInGroups);
+    setReplyInPrivate(settings.replyInPrivate);
     setAutoReconnect(settings.autoReconnect);
     setMaxLogs(settings.maxLogs);
     setPublicTunnelUrl(settings.publicTunnelUrl);
@@ -71,6 +78,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           botName,
           prefix,
           replySelf,
+          replyOthers,
+          replyInGroups,
+          replyInPrivate,
           autoReconnect,
           maxLogs: Number(maxLogs),
           publicTunnelUrl,
@@ -301,6 +311,85 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
 
           <div className="space-y-3 pt-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#dceaff] pt-1">
+              <Shield className="w-3.5 h-3.5 text-[#2ee6a8]" />
+              <span>Permisos de respuesta (también por WhatsApp con {prefix}permisos)</span>
+            </div>
+
+            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+              <div>
+                <div className="text-xs font-semibold text-white">Responder a otros usuarios</div>
+                <div className="text-[11px] text-slate-400">
+                  Si está OFF, el bot ignora los comandos de terceros y solo te responde a ti.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={replyOthers}
+                onClick={() => setReplyOthers(!replyOthers)}
+                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                  replyOthers ? 'bg-[#2ee6a8]' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
+                    replyOthers ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+                <div className="pr-2">
+                  <div className="text-xs font-semibold text-white">Permitir en grupos</div>
+                  <div className="text-[11px] text-slate-400">
+                    Comandos de terceros en grupos.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={replyInGroups}
+                  onClick={() => setReplyInGroups(!replyInGroups)}
+                  className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                    replyInGroups ? 'bg-[#2ee6a8]' : 'bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
+                      replyInGroups ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+                <div className="pr-2">
+                  <div className="text-xs font-semibold text-white">Permitir en privados</div>
+                  <div className="text-[11px] text-slate-400">
+                    Comandos de terceros en chats 1:1.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={replyInPrivate}
+                  onClick={() => setReplyInPrivate(!replyInPrivate)}
+                  className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                    replyInPrivate ? 'bg-[#2ee6a8]' : 'bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
+                      replyInPrivate ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
             <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
               <div>
                 <div className="text-xs font-semibold text-white">Responder mensajes propios</div>

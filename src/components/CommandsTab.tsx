@@ -61,7 +61,7 @@ const COMMAND_THEMES: ThemeMeta[] = [
     id: 'descargas',
     code: '1.3',
     label: 'Descargas',
-    description: 'YouTube en video nativo WhatsApp y audio como Nota de Voz (PTT)',
+    description: 'YouTube y TikTok en video nativo WhatsApp y audio como Nota de Voz (PTT)',
     Icon: Video,
   },
   {
@@ -75,7 +75,7 @@ const COMMAND_THEMES: ThemeMeta[] = [
     id: 'moderacion',
     code: '1.5',
     label: 'Moderación',
-    description: 'Reglas, avisos y comandos de control en grupos',
+    description: 'Permisos on/off del bot (otros, grupos, privados), reglas y control',
     Icon: Shield,
   },
   {

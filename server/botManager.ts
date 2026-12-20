@@ -12,6 +12,12 @@ import {
   downloadYouTubeVoiceNote,
   getMediaCapabilities,
 } from './youtubeService.js';
+import {
+  resolveTikTokMeta,
+  downloadTikTokMedia,
+  downloadTikTokVoiceNote,
+  type DownloadedTikTokPhotos,
+} from './tiktokService.js';
 
 // Safe ESM/CJS interop for @whiskeysockets/baileys 6.7.x
 const baileysNS: any =
@@ -43,6 +49,8 @@ const derivePairingCodeKey: (pairingCode: string, salt: Buffer) => Promise<Buffe
 const aesEncryptCTR: (plaintext: Buffer, key: Buffer, iv: Buffer) => Buffer = baileysNS.aesEncryptCTR;
 const jidEncode: (user: string, server: string) => string = baileysNS.jidEncode;
 const S_WHATSAPP_NET: string = baileysNS.S_WHATSAPP_NET || 's.whatsapp.net';
+const generateWAMessageFromContent: any = baileysNS.generateWAMessageFromContent;
+const prepareWAMessageMedia: any = baileysNS.prepareWAMessageMedia;
 
 export type BotConnectionStatus =
   | 'disconnected'
@@ -926,8 +934,8 @@ class BotManager {
       return null;
     }
 
-    // 2. Canonical aliases for YouTube media actions
-    const YT_ALIAS_MAP: Record<string, string> = {
+    // 2. Canonical aliases for YouTube, TikTok & Permissions actions
+    const ALIAS_MAP: Record<string, string> = {
       ytmp4: 'ytv',
       video: 'ytv',
       mp4: 'ytv',
@@ -938,8 +946,20 @@ class BotManager {
       musica: 'yta',
       ytsearch: 'yt',
       buscar: 'yt',
+      tiktok: 'tt',
+      ttv: 'tt',
+      tiktokv: 'tt',
+      ttimg: 'tt',
+      ttfoto: 'tt',
+      ttfotos: 'tt',
+      tiktokimg: 'tt',
+      ttaudio: 'tta',
+      tiktoka: 'tta',
+      ttvoz: 'tta',
+      perms: 'permisos',
+      publico: 'permisos',
     };
-    const aliasTarget = YT_ALIAS_MAP[rawTrigger];
+    const aliasTarget = ALIAS_MAP[rawTrigger];
     if (aliasTarget) {
       const aliasedCmd = enabledCommands.find((c) => c.trigger.toLowerCase() === aliasTarget);
       if (aliasedCmd) {
@@ -949,11 +969,11 @@ class BotManager {
     }
 
     // 3. Prefix match mode fallback for custom prefix commands
-    const systemMediaTriggers = new Set(['yt', 'ytv', 'yta', 'play']);
+    const systemSpecialTriggers = new Set(['yt', 'ytv', 'yta', 'play', 'tt', 'tta', 'permisos']);
     const prefixMatch = enabledCommands.find(
       (c) =>
         c.matchMode === 'prefix' &&
-        !systemMediaTriggers.has(c.trigger.toLowerCase()) &&
+        !systemSpecialTriggers.has(c.trigger.toLowerCase()) &&
         rawTrigger.startsWith(c.trigger.toLowerCase())
     );
     if (prefixMatch) {
@@ -1131,6 +1151,394 @@ class BotManager {
     }
   }
 
+  private formatPermissionsSummary(prefix: string): string {
+    const s = sqliteStore.getSettings();
+    const badge = (v: boolean) => (v ? 'ON ✅' : 'OFF ⛔');
+    return (
+      `*Permisos del Bot*\n` +
+      `• Responder a otros: *${badge(s.replyOthers)}*\n` +
+      `• Responder en grupos: *${badge(s.replyInGroups)}*\n` +
+      `• Responder en privados: *${badge(s.replyInPrivate)}*\n` +
+      `• Responder mensajes propios: *${badge(s.replySelf)}*\n\n` +
+      `*Comandos (solo propietario):*\n` +
+      `• ${prefix}permisos otros on/off\n` +
+      `• ${prefix}permisos grupos on/off\n` +
+      `• ${prefix}permisos privado on/off\n` +
+      `• ${prefix}permisos propios on/off\n` +
+      `• Atajo: ${prefix}publico on/off`
+    );
+  }
+
+  private applyPermissionCommand(
+    argsRaw: string,
+    invokedTrigger: string,
+    prefix: string
+  ): { text: string; changed: boolean } {
+    const tokens = argsRaw
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    // Shorthand: !publico on/off
+    if (invokedTrigger === 'publico' && tokens.length >= 1) {
+      tokens.unshift('otros');
+    }
+
+    if (tokens.length === 0) {
+      return { text: this.formatPermissionsSummary(prefix), changed: false };
+    }
+
+    if (tokens.length < 2) {
+      return {
+        text: `Formato: *${prefix}permisos <otros|grupos|privado|propios> <on|off>*\n\n${this.formatPermissionsSummary(prefix)}`,
+        changed: false,
+      };
+    }
+
+    const scopeMap: Record<string, 'replyOthers' | 'replyInGroups' | 'replyInPrivate' | 'replySelf'> = {
+      otros: 'replyOthers',
+      terceros: 'replyOthers',
+      publico: 'replyOthers',
+      grupos: 'replyInGroups',
+      grupo: 'replyInGroups',
+      privado: 'replyInPrivate',
+      privados: 'replyInPrivate',
+      dm: 'replyInPrivate',
+      propios: 'replySelf',
+      self: 'replySelf',
+    };
+    const labelMap: Record<string, string> = {
+      replyOthers: 'Responder a otros',
+      replyInGroups: 'Responder en grupos',
+      replyInPrivate: 'Responder en privados',
+      replySelf: 'Responder mensajes propios',
+    };
+
+    const key = scopeMap[tokens[0]];
+    const stateToken = tokens[1];
+    const value =
+      stateToken === 'on' || stateToken === 'si' || stateToken === 'sí' || stateToken === 'activar' || stateToken === '1'
+        ? true
+        : stateToken === 'off' || stateToken === 'no' || stateToken === 'desactivar' || stateToken === '0'
+        ? false
+        : null;
+
+    if (!key || value === null) {
+      return {
+        text: `Opción no válida. Usa: *${prefix}permisos <otros|grupos|privado|propios> <on|off>*`,
+        changed: false,
+      };
+    }
+
+    sqliteStore.updateSettings({ [key]: value });
+    return {
+      text: `✅ *${labelMap[key]}*: *${value ? 'ON' : 'OFF'}*\n\n${this.formatPermissionsSummary(prefix)}`,
+      changed: true,
+    };
+  }
+
+  private async sendTikTokCarouselCards(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    photos: DownloadedTikTokPhotos
+  ): Promise<'carousel' | 'images'> {
+    const total = photos.images.length;
+    const postUrl = photos.meta.url;
+    const cleanTitle = photos.meta.title.replace(/\s+/g, ' ').trim().slice(0, 120);
+
+    // Single photo -> send directly as native WhatsApp image
+    if (total === 1) {
+      const sent = await sock.sendMessage(
+        remoteJid,
+        {
+          image: photos.images[0].buffer,
+          mimetype: photos.images[0].mimetype,
+          caption: `*${cleanTitle}*\nAutor: ${photos.meta.author} · TikTok`,
+        },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sent);
+      return 'images';
+    }
+
+    const canSendCarousel =
+      typeof generateWAMessageFromContent === 'function' &&
+      typeof prepareWAMessageMedia === 'function' &&
+      typeof (sock as any).relayMessage === 'function' &&
+      typeof (sock as any).waUploadToServer === 'function';
+
+    if (canSendCarousel) {
+      try {
+        const MAX_CARDS_PER_CAROUSEL = 10; // WhatsApp hard limit per carouselMessage
+        const chunks: Array<typeof photos.images> = [];
+        for (let i = 0; i < photos.images.length; i += MAX_CARDS_PER_CAROUSEL) {
+          chunks.push(photos.images.slice(i, i + MAX_CARDS_PER_CAROUSEL));
+        }
+
+        const totalParts = chunks.length;
+        for (let partIdx = 0; partIdx < totalParts; partIdx++) {
+          const chunk = chunks[partIdx];
+          // A single-card trailing batch is sent cleanly as a regular image (carousels require >=2 cards)
+          if (chunk.length === 1) {
+            const single = chunk[0];
+            const sent = await sock.sendMessage(
+              remoteJid,
+              {
+                image: single.buffer,
+                mimetype: single.mimetype,
+                caption: `Foto ${single.index}/${total} · *${cleanTitle}*\n${photos.meta.author}`,
+              },
+              { quoted: msg }
+            );
+            this.trackSentMessage(sent);
+            continue;
+          }
+
+          const cards: any[] = [];
+          for (const item of chunk) {
+            const media = await prepareWAMessageMedia(
+              { image: item.buffer, mimetype: item.mimetype },
+              { upload: (sock as any).waUploadToServer }
+            );
+            if (!media?.imageMessage) {
+              throw new Error(`No se pudo subir la imagen #${item.index} para el carrusel.`);
+            }
+            cards.push({
+              header: {
+                title: `Foto ${item.index}/${total}`,
+                hasMediaAttachment: true,
+                imageMessage: media.imageMessage,
+              },
+              body: {
+                text: cleanTitle || photos.meta.author,
+              },
+              nativeFlowMessage: {
+                buttons: [
+                  {
+                    name: 'cta_url',
+                    buttonParamsJson: JSON.stringify({
+                      display_text: 'Ver en TikTok',
+                      url: postUrl,
+                      merchant_url: postUrl,
+                    }),
+                  },
+                ],
+              },
+            });
+          }
+
+          const partLabel =
+            totalParts > 1 ? ` (parte ${partIdx + 1}/${totalParts})` : '';
+          const interactiveContent = {
+            viewOnceMessage: {
+              message: {
+                messageContextInfo: {
+                  deviceListMetadata: {},
+                  deviceListMetadataVersion: 2,
+                },
+                interactiveMessage: {
+                  header: {
+                    hasMediaAttachment: false,
+                  },
+                  body: {
+                    text: `*${cleanTitle}*\n${photos.meta.author} · ${total} fotos${partLabel}`,
+                  },
+                  footer: {
+                    text: 'Desliza horizontalmente para ver más · TikTok',
+                  },
+                  carouselMessage: {
+                    cards,
+                    messageVersion: 1,
+                  },
+                },
+              },
+            },
+          };
+
+          const userJid = (sock as any).user?.id || remoteJid;
+          const waMsg = generateWAMessageFromContent(remoteJid, interactiveContent, {
+            userJid,
+            quoted: msg,
+          });
+          await (sock as any).relayMessage(remoteJid, waMsg.message, {
+            messageId: waMsg.key.id,
+          });
+          this.trackSentMessage(waMsg);
+        }
+        return 'carousel';
+      } catch (carouselErr: any) {
+        console.warn('[TikTok] carousel fallback a imágenes normales:', carouselErr?.message || carouselErr);
+      }
+    }
+
+    // Fallback: send sequentially as standard WhatsApp images so no photo is ever lost
+    for (let i = 0; i < photos.images.length; i++) {
+      const item = photos.images[i];
+      const sent = await sock.sendMessage(
+        remoteJid,
+        {
+          image: item.buffer,
+          mimetype: item.mimetype,
+          caption:
+            i === 0
+              ? `*${cleanTitle}*\n${photos.meta.author} · Foto ${item.index}/${total}`
+              : `Foto ${item.index}/${total}`,
+        },
+        i === 0 ? { quoted: msg } : undefined
+      );
+      this.trackSentMessage(sent);
+    }
+    return 'images';
+  }
+
+  private async handleTikTokWhatsAppCommand(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    matched: { cmd: BotCommandRecord; args: string; invokedTrigger: string },
+    senderName: string,
+    senderRaw: string
+  ): Promise<void> {
+    const settings = sqliteStore.getSettings();
+    const prefix = settings.prefix;
+    const actionKey = matched.cmd.trigger.toLowerCase();
+    const inputUrl = matched.args.trim();
+
+    if (!inputUrl) {
+      const usage = this.renderCommandResponse(matched.cmd, {
+        senderName,
+        args: '',
+        latencyMs: this.lastLatencyMs ?? 1,
+      });
+      const sent = await sock.sendMessage(remoteJid, { text: usage }, { quoted: msg });
+      this.trackSentMessage(sent);
+      return;
+    }
+
+    const start = performance.now();
+    await sock
+      .sendMessage(remoteJid, { react: { text: '⏳', key: msg.key } })
+      .catch(() => {});
+
+    try {
+      if (actionKey === 'tt') {
+        await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+        const media = await downloadTikTokMedia(inputUrl);
+
+        if (media.kind === 'photos') {
+          const deliveryMode = await this.sendTikTokCarouselCards(sock, msg, remoteJid, media);
+          const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+          this.lastLatencyMs = elapsedMs;
+          sqliteStore.incrementCommandUsage(matched.cmd.id);
+          sqliteStore.addLog({
+            level: 'command',
+            source: 'whatsapp',
+            command: `${prefix}${matched.invokedTrigger}`,
+            sender: `${senderName} (+${senderRaw})`,
+            summary: `TikTok fotos (${media.images.length}) enviadas como ${deliveryMode === 'carousel' ? 'carrusel horizontal' : 'imágenes'} (${media.engine})`,
+            latencyMs: elapsedMs,
+          });
+          await sock
+            .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+            .catch(() => {});
+          return;
+        }
+
+        const caption = `*${media.meta.title}*\nAutor: ${media.meta.author} · TikTok`;
+
+        const videoPayload = {
+          video: media.buffer,
+          mimetype: 'video/mp4',
+          caption,
+          gifPlayback: false,
+          width: media.width,
+          height: media.height,
+          seconds: media.seconds,
+          ...(media.jpegThumbnail
+            ? { jpegThumbnail: media.jpegThumbnail.toString('base64') }
+            : {}),
+        } as unknown as Baileys.AnyMessageContent;
+
+        const sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
+        this.trackSentMessage(sent);
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+        const sizeMb = (media.buffer.length / (1024 * 1024)).toFixed(2);
+        this.lastLatencyMs = elapsedMs;
+        sqliteStore.incrementCommandUsage(matched.cmd.id);
+        sqliteStore.addLog({
+          level: 'command',
+          source: 'whatsapp',
+          command: `${prefix}${matched.invokedTrigger}`,
+          sender: `${senderName} (+${senderRaw})`,
+          summary: `TikTok video nativo enviado: "${media.meta.title}" (${sizeMb} MB, ${media.engine})`,
+          latencyMs: elapsedMs,
+        });
+        await sock
+          .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+          .catch(() => {});
+        return;
+      }
+
+      // Audio voice note: 'tta'
+      await sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
+      const voice = await downloadTikTokVoiceNote(inputUrl);
+
+      const audioPayload = {
+        audio: voice.buffer,
+        ptt: true,
+        mimetype: 'audio/ogg; codecs=opus',
+        seconds: voice.seconds,
+        ...(voice.waveform ? { waveform: voice.waveform } : {}),
+      } as unknown as Baileys.AnyMessageContent;
+
+      const sent = await sock.sendMessage(remoteJid, audioPayload, { quoted: msg });
+      this.trackSentMessage(sent);
+
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const sizeKb = Math.round(voice.buffer.length / 1024);
+      this.lastLatencyMs = elapsedMs;
+      sqliteStore.incrementCommandUsage(matched.cmd.id);
+      sqliteStore.addLog({
+        level: 'command',
+        source: 'whatsapp',
+        command: `${prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `TikTok nota de voz enviada: "${voice.meta.title}" (${voice.seconds}s, ${sizeKb} KB, ${voice.engine})`,
+        latencyMs: elapsedMs,
+      });
+      await sock
+        .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+        .catch(() => {});
+    } catch (err: any) {
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const errorText = err?.message || 'No se pudo procesar el enlace de TikTok.';
+      await sock
+        .sendMessage(remoteJid, { react: { text: '❌', key: msg.key } })
+        .catch(() => {});
+      const sentErr = await sock.sendMessage(
+        remoteJid,
+        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentErr);
+
+      sqliteStore.addLog({
+        level: 'error',
+        source: 'whatsapp',
+        command: `${prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Error en ${prefix}${matched.invokedTrigger}: ${errorText}`,
+        latencyMs: elapsedMs,
+      });
+    } finally {
+      await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+      this.emitStatus();
+    }
+  }
+
   private async handleIncomingMessage(sock: WASocket, msg: any): Promise<void> {
     if (!msg || !msg.message || !msg.key) return;
     const remoteJid: string = msg.key.remoteJid || '';
@@ -1142,9 +1550,8 @@ class BotManager {
     }
 
     const settings = sqliteStore.getSettings();
-    if (msg.key.fromMe && !settings.replySelf) {
-      return;
-    }
+    const isFromMe = Boolean(msg.key.fromMe);
+    const isGroup = remoteJid.endsWith('@g.us');
 
     const body: string =
       msg.message.conversation ||
@@ -1158,15 +1565,61 @@ class BotManager {
     const matched = this.matchCommand(body);
     if (!matched) return;
 
+    const triggerKey = matched.cmd.trigger.toLowerCase();
+    const isPermissionsCmd = matched.cmd.type === 'system' && triggerKey === 'permisos';
+
+    // Permission enforcement:
+    // - Owner can always manage !permisos (prevents self-lockout if replySelf is off)
+    // - Others are strictly gated by replyOthers / replyInGroups / replyInPrivate
+    if (isFromMe) {
+      if (!settings.replySelf && !isPermissionsCmd) {
+        return;
+      }
+    } else {
+      if (isPermissionsCmd) return;
+      if (!settings.replyOthers) return;
+      if (isGroup && !settings.replyInGroups) return;
+      if (!isGroup && !settings.replyInPrivate) return;
+    }
+
     const senderRaw = (msg.key.participant || remoteJid).split('@')[0].split(':')[0];
     const senderName = msg.pushName || `+${senderRaw}`;
 
-    const triggerKey = matched.cmd.trigger.toLowerCase();
+    if (isPermissionsCmd) {
+      const start = performance.now();
+      const result = this.applyPermissionCommand(
+        matched.args,
+        matched.invokedTrigger,
+        settings.prefix
+      );
+      const sent = await sock.sendMessage(remoteJid, { text: result.text }, { quoted: msg });
+      this.trackSentMessage(sent);
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      sqliteStore.incrementCommandUsage(matched.cmd.id);
+      sqliteStore.addLog({
+        level: result.changed ? 'warn' : 'command',
+        source: 'whatsapp',
+        command: `${settings.prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: result.changed
+          ? `Permisos actualizados desde WhatsApp: "${matched.args}"`
+          : 'Consulta de permisos del bot',
+        latencyMs: elapsedMs,
+      });
+      this.emitStatus();
+      return;
+    }
+
     if (
       matched.cmd.type === 'system' &&
       (triggerKey === 'yt' || triggerKey === 'ytv' || triggerKey === 'yta' || triggerKey === 'play')
     ) {
       await this.handleYouTubeWhatsAppCommand(sock, msg, remoteJid, matched, senderName, senderRaw);
+      return;
+    }
+
+    if (matched.cmd.type === 'system' && (triggerKey === 'tt' || triggerKey === 'tta')) {
+      await this.handleTikTokWhatsAppCommand(sock, msg, remoteJid, matched, senderName, senderRaw);
       return;
     }
 
@@ -1315,6 +1768,62 @@ class BotManager {
           command: `${settings.prefix}${matched.invokedTrigger}`,
           output: `Error validando solicitud YouTube: ${err?.message || 'desconocido'}`,
           latencyMs: elapsedMs,
+        };
+      }
+    }
+
+    if (matched.cmd.type === 'system' && triggerKey === 'permisos') {
+      const output = this.formatPermissionsSummary(settings.prefix);
+      return {
+        matched: true,
+        command: `${settings.prefix}${matched.invokedTrigger}`,
+        output,
+        latencyMs: Math.max(1, Math.round(performance.now() - start)),
+      };
+    }
+
+    if (matched.cmd.type === 'system' && (triggerKey === 'tt' || triggerKey === 'tta')) {
+      const query = matched.args.trim();
+      if (!query) {
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: this.renderCommandResponse(matched.cmd, {
+            senderName: 'Administrador Panel',
+            args: '',
+            latencyMs: 1,
+          }),
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      }
+      try {
+        const [meta, caps] = await Promise.all([resolveTikTokMeta(query), getMediaCapabilities()]);
+        const isPhotoPost = meta.postType === 'photos' && (meta.imagesCount || 0) > 0;
+        const modeLabel =
+          triggerKey === 'tta'
+            ? 'Nota de Voz WhatsApp PTT (OGG Opus + waveform)'
+            : isPhotoPost
+            ? `Carrusel horizontal WhatsApp (${meta.imagesCount} cards verticales)`
+            : 'Video nativo sin marca de agua (MP4 H.264/AAC)';
+        const output =
+          `TikTok resuelto correctamente:\n` +
+          `• Título: ${meta.title}\n` +
+          `• Autor: ${meta.author}\n` +
+          `• Tipo: ${isPhotoPost ? `Publicación de fotos (${meta.imagesCount} imágenes)` : `Video (${meta.durationSeconds}s)`}\n` +
+          `• Formato WhatsApp: ${modeLabel}\n` +
+          `• Motor servidor: ${caps.ffmpeg ? 'ffmpeg OK' : 'ffmpeg faltante'} · directo/tikwm${caps.ytDlp ? '/yt-dlp' : ''}`;
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      } catch (err: any) {
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: `Error validando enlace de TikTok: ${err?.message || 'desconocido'}`,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
         };
       }
     }

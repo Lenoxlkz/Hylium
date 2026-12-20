@@ -53,6 +53,9 @@ export interface BotSettings {
   botName: string;
   prefix: '!' | '/';
   replySelf: boolean;
+  replyOthers: boolean;
+  replyInGroups: boolean;
+  replyInPrivate: boolean;
   autoReconnect: boolean;
   maxLogs: number;
   publicTunnelUrl: string;
@@ -193,6 +196,9 @@ class LocalSqliteStore {
       botName: 'WhatsApp Bot Bridge',
       prefix: process.env.BOT_DEFAULT_PREFIX === '/' ? '/' : '!',
       replySelf: 'true',
+      replyOthers: 'true',
+      replyInGroups: 'true',
+      replyInPrivate: 'true',
       autoReconnect: 'true',
       maxLogs: '300',
       publicTunnelUrl: '',
@@ -286,6 +292,30 @@ class LocalSqliteStore {
         matchMode: 'prefix',
         description: 'Busca música o audio en YouTube por nombre y lo envía como Nota de Voz.',
         response: 'Uso: {prefijo}play <nombre de la canción o video>',
+      },
+      {
+        id: 'sys-tt',
+        trigger: 'tt',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Descarga videos TikTok sin marca de agua o fotos/banners en carrusel horizontal (alias: tiktok, ttv, ttfotos).',
+        response: 'Uso: {prefijo}tt <enlace de TikTok>',
+      },
+      {
+        id: 'sys-tta',
+        trigger: 'tta',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Extrae el audio de TikTok y lo envía como Nota de Voz PTT (alias: ttaudio, ttvoz).',
+        response: 'Uso: {prefijo}tta <enlace de TikTok>',
+      },
+      {
+        id: 'sys-permisos',
+        trigger: 'permisos',
+        category: 'moderacion',
+        matchMode: 'prefix',
+        description: 'Solo propietario: activa/desactiva respuestas a otros, grupos o chats privados (on/off).',
+        response: 'Uso (solo propietario): {prefijo}permisos [otros|grupos|privado|propios] [on|off]',
       },
     ];
 
@@ -655,6 +685,9 @@ class LocalSqliteStore {
       botName: map.botName || 'WhatsApp Bot Bridge',
       prefix: map.prefix === '/' ? '/' : '!',
       replySelf: map.replySelf !== 'false',
+      replyOthers: map.replyOthers !== 'false',
+      replyInGroups: map.replyInGroups !== 'false',
+      replyInPrivate: map.replyInPrivate !== 'false',
       autoReconnect: map.autoReconnect !== 'false',
       maxLogs: Math.max(50, Math.min(2000, Number(map.maxLogs) || 300)),
       publicTunnelUrl: map.publicTunnelUrl || '',
@@ -674,6 +707,15 @@ class LocalSqliteStore {
     }
     if (typeof partial.replySelf === 'boolean') {
       entries.push(['replySelf', String(partial.replySelf)]);
+    }
+    if (typeof partial.replyOthers === 'boolean') {
+      entries.push(['replyOthers', String(partial.replyOthers)]);
+    }
+    if (typeof partial.replyInGroups === 'boolean') {
+      entries.push(['replyInGroups', String(partial.replyInGroups)]);
+    }
+    if (typeof partial.replyInPrivate === 'boolean') {
+      entries.push(['replyInPrivate', String(partial.replyInPrivate)]);
     }
     if (typeof partial.autoReconnect === 'boolean') {
       entries.push(['autoReconnect', String(partial.autoReconnect)]);
