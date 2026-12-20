@@ -18,6 +18,12 @@ import {
   downloadTikTokVoiceNote,
   type DownloadedTikTokPhotos,
 } from './tiktokService.js';
+import {
+  resolveXMeta,
+  downloadXMedia,
+  downloadXVoiceNote,
+  type DownloadedXPost,
+} from './xService.js';
 
 // Safe ESM/CJS interop for @whiskeysockets/baileys 6.7.x
 const baileysNS: any =
@@ -954,6 +960,17 @@ class BotManager {
       ttaudio: 'tta',
       tiktoka: 'tta',
       ttvoz: 'tta',
+      tw: 'x',
+      twitter: 'x',
+      xv: 'x',
+      ximg: 'x',
+      xfoto: 'x',
+      xfotos: 'x',
+      twv: 'x',
+      xaudio: 'xa',
+      xvoz: 'xa',
+      twa: 'xa',
+      twittera: 'xa',
       perms: 'permisos',
       publico: 'permisos',
     };
@@ -967,7 +984,7 @@ class BotManager {
     }
 
     // 3. Prefix match mode fallback for custom prefix commands
-    const systemSpecialTriggers = new Set(['yt', 'ytv', 'yta', 'play', 'tt', 'tta', 'permisos']);
+    const systemSpecialTriggers = new Set(['yt', 'ytv', 'yta', 'play', 'tt', 'tta', 'x', 'xa', 'permisos']);
     const prefixMatch = enabledCommands.find(
       (c) =>
         c.matchMode === 'prefix' &&
@@ -1236,27 +1253,44 @@ class BotManager {
     };
   }
 
-  private async sendTikTokCarouselCards(
+  private async sendMediaCarouselCards(
     sock: WASocket,
     msg: any,
     remoteJid: string,
-    photos: DownloadedTikTokPhotos
+    opts: {
+      platform: 'TikTok' | 'X';
+      postUrl: string;
+      title: string;
+      author: string;
+      items: Array<{
+        index: number;
+        mediaType: 'image' | 'video';
+        isGif?: boolean;
+        buffer: Buffer;
+        mimetype: string;
+        width?: number;
+        height?: number;
+        seconds?: number;
+        jpegThumbnail?: Buffer;
+      }>;
+    }
   ): Promise<'carousel' | 'media'> {
-    const total = photos.images.length;
-    const liveCount = photos.images.filter((item) => item.mediaType === 'video').length;
+    const total = opts.items.length;
+    const liveCount = opts.items.filter((item) => item.mediaType === 'video').length;
     const staticCount = total - liveCount;
-    const postUrl = photos.meta.url;
-    const cleanTitle = photos.meta.title.replace(/\s+/g, ' ').trim().slice(0, 120);
+    const cleanTitle = opts.title.replace(/\s+/g, ' ').trim().slice(0, 120);
+    const buttonLabel = opts.platform === 'TikTok' ? 'Ver en TikTok' : 'Ver en X';
+    const tag = `[${opts.platform}]`;
 
     const summaryNoun =
       liveCount === total
-        ? `${total} videos animados`
+        ? `${total} videos${opts.platform === 'TikTok' ? ' animados' : ''}`
         : liveCount > 0
-        ? `${liveCount} videos animados y ${staticCount} fotos`
+        ? `${liveCount} videos${opts.platform === 'TikTok' ? ' animados' : ''} y ${staticCount} fotos`
         : `${total} fotos`;
 
     const sendSingleSlide = async (
-      item: (typeof photos.images)[number],
+      item: (typeof opts.items)[number],
       caption: string,
       quoteMsg: any | undefined
     ) => {
@@ -1266,7 +1300,13 @@ class BotManager {
               video: item.buffer,
               mimetype: 'video/mp4',
               caption,
-              gifPlayback: false,
+              gifPlayback: Boolean(item.isGif),
+              ...(item.width ? { width: item.width } : {}),
+              ...(item.height ? { height: item.height } : {}),
+              ...(item.seconds ? { seconds: item.seconds } : {}),
+              ...(item.jpegThumbnail
+                ? { jpegThumbnail: item.jpegThumbnail.toString('base64') }
+                : {}),
             }
           : {
               image: item.buffer,
@@ -1281,20 +1321,20 @@ class BotManager {
       this.trackSentMessage(sent);
     };
 
-    // Single slide -> send directly as native WhatsApp video or image
+    // Single slide -> send directly as native WhatsApp video/GIF or image
     if (total === 1) {
       await sendSingleSlide(
-        photos.images[0],
-        `*${cleanTitle}*\nAutor: ${photos.meta.author} · TikTok`,
+        opts.items[0],
+        `*${cleanTitle}*\nAutor: ${opts.author} · ${opts.platform}`,
         msg
       );
       return 'media';
     }
 
     const MAX_CARDS_PER_CAROUSEL = 10; // WhatsApp hard limit per carouselMessage
-    const chunks: Array<typeof photos.images> = [];
-    for (let i = 0; i < photos.images.length; i += MAX_CARDS_PER_CAROUSEL) {
-      chunks.push(photos.images.slice(i, i + MAX_CARDS_PER_CAROUSEL));
+    const chunks: Array<typeof opts.items> = [];
+    for (let i = 0; i < opts.items.length; i += MAX_CARDS_PER_CAROUSEL) {
+      chunks.push(opts.items.slice(i, i + MAX_CARDS_PER_CAROUSEL));
     }
 
     const totalParts = chunks.length;
@@ -1312,12 +1352,12 @@ class BotManager {
           const label = single.mediaType === 'video' ? 'Video' : 'Foto';
           await sendSingleSlide(
             single,
-            `${label} ${single.index}/${total} · *${cleanTitle}*\n${photos.meta.author}`,
+            `${label} ${single.index}/${total} · *${cleanTitle}*\n${opts.author}`,
             msg
           );
           sentSlideCount += 1;
           console.log(
-            `[TikTok] carousel trailing ${single.mediaType} OK part=${partIdx + 1}/${totalParts} slide=${single.index}/${total}`
+            `${tag} carousel trailing ${single.mediaType} OK part=${partIdx + 1}/${totalParts} slide=${single.index}/${total}`
           );
           continue;
         }
@@ -1330,8 +1370,8 @@ class BotManager {
         // the mandatory <biz><interactive type="native_flow"> stanza node automatically.
         const carouselPayload = {
           interactive: {
-            body: `*${cleanTitle}*\n${photos.meta.author} · ${summaryNoun}${partLabel}`,
-            footer: 'Desliza horizontalmente para ver más · TikTok',
+            body: `*${cleanTitle}*\n${opts.author} · ${summaryNoun}${partLabel}`,
+            footer: `Desliza horizontalmente para ver más · ${opts.platform}`,
             carousel: {
               cardType: hscrollCardType,
               messageVersion: 1,
@@ -1339,20 +1379,20 @@ class BotManager {
                 header:
                   item.mediaType === 'video'
                     ? {
-                        title: `Video ${item.index}/${total}`,
+                        title: `${item.isGif ? 'GIF' : 'Video'} ${item.index}/${total}`,
                         video: item.buffer,
                       }
                     : {
                         title: `Foto ${item.index}/${total}`,
                         image: item.buffer,
                       },
-                body: cleanTitle || photos.meta.author,
+                body: cleanTitle || opts.author,
                 buttons: [
                   {
                     type: 'cta_url' as const,
-                    text: 'Ver en TikTok',
-                    url: postUrl,
-                    merchantUrl: postUrl,
+                    text: buttonLabel,
+                    url: opts.postUrl,
+                    merchantUrl: opts.postUrl,
                   },
                 ],
               })),
@@ -1364,30 +1404,160 @@ class BotManager {
         this.trackSentMessage(sent);
         sentSlideCount += chunk.length;
         console.log(
-          `[TikTok] carousel OK part=${partIdx + 1}/${totalParts} cards=${chunk.length} videos=${chunkLiveCount} photos=${chunk.length - chunkLiveCount}`
+          `${tag} carousel OK part=${partIdx + 1}/${totalParts} cards=${chunk.length} videos=${chunkLiveCount} photos=${chunk.length - chunkLiveCount}`
         );
       }
       return 'carousel';
     } catch (carouselErr: any) {
       console.warn(
-        '[TikTok] carousel fallo -> fallback archivos:',
+        `${tag} carousel fallo -> fallback archivos:`,
         carouselErr?.message || carouselErr
       );
     }
 
     // Fallback: send remaining slides sequentially as standard WhatsApp videos/images without duplicates
-    const remaining = photos.images.slice(sentSlideCount);
+    const remaining = opts.items.slice(sentSlideCount);
     for (let i = 0; i < remaining.length; i++) {
       const item = remaining[i];
-      const label = item.mediaType === 'video' ? 'Video' : 'Foto';
+      const label = item.mediaType === 'video' ? (item.isGif ? 'GIF' : 'Video') : 'Foto';
       const caption =
         sentSlideCount === 0 && i === 0
-          ? `*${cleanTitle}*\n${photos.meta.author} · ${label} ${item.index}/${total}`
+          ? `*${cleanTitle}*\n${opts.author} · ${label} ${item.index}/${total}`
           : `${label} ${item.index}/${total}`;
       await sendSingleSlide(item, caption, sentSlideCount === 0 && i === 0 ? msg : undefined);
     }
-    console.log(`[TikTok] fallback archivos OK count=${remaining.length}`);
+    console.log(`${tag} fallback archivos OK count=${remaining.length}`);
     return 'media';
+  }
+
+  private async sendTikTokCarouselCards(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    photos: DownloadedTikTokPhotos
+  ): Promise<'carousel' | 'media'> {
+    return this.sendMediaCarouselCards(sock, msg, remoteJid, {
+      platform: 'TikTok',
+      postUrl: photos.meta.url,
+      title: photos.meta.title,
+      author: photos.meta.author,
+      items: photos.images,
+    });
+  }
+
+  private async handleXWhatsAppCommand(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    matched: { cmd: BotCommandRecord; args: string; invokedTrigger: string },
+    senderName: string,
+    senderRaw: string
+  ): Promise<void> {
+    const settings = sqliteStore.getSettings();
+    const prefix = settings.prefix;
+    const actionKey = matched.cmd.trigger.toLowerCase();
+    const inputUrl = matched.args.trim();
+
+    if (!inputUrl) {
+      const usage = this.renderCommandResponse(matched.cmd, {
+        senderName,
+        args: '',
+        latencyMs: this.lastLatencyMs ?? 1,
+      });
+      const sent = await sock.sendMessage(remoteJid, { text: usage }, { quoted: msg });
+      this.trackSentMessage(sent);
+      return;
+    }
+
+    const start = performance.now();
+    await sock
+      .sendMessage(remoteJid, { react: { text: '⏳', key: msg.key } })
+      .catch(() => {});
+
+    try {
+      if (actionKey === 'x') {
+        await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+        const media: DownloadedXPost = await downloadXMedia(inputUrl);
+        const deliveryMode = await this.sendMediaCarouselCards(sock, msg, remoteJid, {
+          platform: 'X',
+          postUrl: media.meta.url,
+          title: media.meta.title,
+          author: media.meta.author,
+          items: media.items,
+        });
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+        this.lastLatencyMs = elapsedMs;
+        sqliteStore.incrementCommandUsage(matched.cmd.id);
+        sqliteStore.addLog({
+          level: 'command',
+          source: 'whatsapp',
+          command: `${prefix}${matched.invokedTrigger}`,
+          sender: `${senderName} (+${senderRaw})`,
+          summary: `X media (${media.items.length}: ${media.meta.videosCount} videos, ${media.meta.photosCount} fotos) enviado como ${deliveryMode === 'carousel' ? 'carrusel horizontal' : 'nativo'} (${media.engine})`,
+          latencyMs: elapsedMs,
+        });
+        await sock
+          .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+          .catch(() => {});
+        return;
+      }
+
+      // Audio voice note: 'xa'
+      await sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
+      const voice = await downloadXVoiceNote(inputUrl);
+
+      const audioPayload = {
+        audio: voice.buffer,
+        ptt: true,
+        mimetype: 'audio/ogg; codecs=opus',
+        seconds: voice.seconds,
+        ...(voice.waveform ? { waveform: voice.waveform } : {}),
+      } as unknown as Baileys.AnyMessageContent;
+
+      const sent = await sock.sendMessage(remoteJid, audioPayload, { quoted: msg });
+      this.trackSentMessage(sent);
+
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const sizeKb = Math.round(voice.buffer.length / 1024);
+      this.lastLatencyMs = elapsedMs;
+      sqliteStore.incrementCommandUsage(matched.cmd.id);
+      sqliteStore.addLog({
+        level: 'command',
+        source: 'whatsapp',
+        command: `${prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `X nota de voz enviada: "${voice.meta.title}" (${voice.seconds}s, ${sizeKb} KB, ${voice.engine})`,
+        latencyMs: elapsedMs,
+      });
+      await sock
+        .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+        .catch(() => {});
+    } catch (err: any) {
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const errorText = err?.message || 'No se pudo procesar el enlace de X (Twitter).';
+      await sock
+        .sendMessage(remoteJid, { react: { text: '❌', key: msg.key } })
+        .catch(() => {});
+      const sentErr = await sock.sendMessage(
+        remoteJid,
+        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentErr);
+
+      sqliteStore.addLog({
+        level: 'error',
+        source: 'whatsapp',
+        command: `${prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Error en ${prefix}${matched.invokedTrigger}: ${errorText}`,
+        latencyMs: elapsedMs,
+      });
+    } finally {
+      await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+      this.emitStatus();
+    }
   }
 
   private async handleTikTokWhatsAppCommand(
@@ -1620,6 +1790,11 @@ class BotManager {
       return;
     }
 
+    if (matched.cmd.type === 'system' && (triggerKey === 'x' || triggerKey === 'xa')) {
+      await this.handleXWhatsAppCommand(sock, msg, remoteJid, matched, senderName, senderRaw);
+      return;
+    }
+
     const start = performance.now();
     const currentLatency = this.lastLatencyMs ?? Math.max(1, Math.round(performance.now() - start));
 
@@ -1828,6 +2003,59 @@ class BotManager {
           matched: true,
           command: `${settings.prefix}${matched.invokedTrigger}`,
           output: `Error validando enlace de TikTok: ${err?.message || 'desconocido'}`,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      }
+    }
+
+    if (matched.cmd.type === 'system' && (triggerKey === 'x' || triggerKey === 'xa')) {
+      const query = matched.args.trim();
+      if (!query) {
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: this.renderCommandResponse(matched.cmd, {
+            senderName: 'Administrador Panel',
+            args: '',
+            latencyMs: 1,
+          }),
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      }
+      try {
+        const [meta, caps] = await Promise.all([resolveXMeta(query), getMediaCapabilities()]);
+        const desc =
+          meta.videosCount > 0 && meta.photosCount > 0
+            ? `${meta.videosCount} videos y ${meta.photosCount} fotos`
+            : meta.videosCount > 0
+            ? `${meta.videosCount} video${meta.videosCount > 1 ? 's' : ''}`
+            : `${meta.photosCount} foto${meta.photosCount > 1 ? 's' : ''}`;
+        const modeLabel =
+          triggerKey === 'xa'
+            ? 'Nota de Voz WhatsApp PTT (OGG Opus + waveform)'
+            : meta.itemsCount > 1
+            ? `Carrusel horizontal WhatsApp (${desc})`
+            : meta.videosCount === 1
+            ? 'Video nativo MP4 H.264/AAC'
+            : 'Foto nativa HD';
+        const output =
+          `X (Twitter) resuelto correctamente:\n` +
+          `• Título: ${meta.title}\n` +
+          `• Autor: ${meta.author}\n` +
+          `• Contenido: ${desc}${meta.durationSeconds > 0 ? ` (${meta.durationSeconds}s)` : ''}\n` +
+          `• Formato WhatsApp: ${modeLabel}\n` +
+          `• Motor servidor: ${caps.ffmpeg ? 'ffmpeg OK' : 'ffmpeg faltante'} · fxtwitter/vxtwitter${caps.ytDlp ? '/yt-dlp' : ''}`;
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      } catch (err: any) {
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: `Error validando enlace de X (Twitter): ${err?.message || 'desconocido'}`,
           latencyMs: Math.max(1, Math.round(performance.now() - start)),
         };
       }

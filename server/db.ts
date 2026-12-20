@@ -310,6 +310,22 @@ class LocalSqliteStore {
         response: 'Uso: {prefijo}tta <enlace de TikTok>',
       },
       {
+        id: 'sys-x',
+        trigger: 'x',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Descarga fotos, videos o GIFs de X (Twitter); varias fotos/videos se envían en carrusel horizontal (alias: tw, twitter, xv, xfotos).',
+        response: 'Uso: {prefijo}x <enlace de X/Twitter>',
+      },
+      {
+        id: 'sys-xa',
+        trigger: 'xa',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Extrae el audio de un video de X (Twitter) y lo envía como Nota de Voz PTT (alias: xaudio, xvoz, twa).',
+        response: 'Uso: {prefijo}xa <enlace de X/Twitter>',
+      },
+      {
         id: 'sys-permisos',
         trigger: 'permisos',
         category: 'moderacion',

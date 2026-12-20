@@ -1,0 +1,929 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const execFileAsync = promisify(execFile);
+
+const ALLOWED_X_HOSTS = new Set([
+  'x.com',
+  'www.x.com',
+  'mobile.x.com',
+  'twitter.com',
+  'www.twitter.com',
+  'mobile.twitter.com',
+  'fxtwitter.com',
+  'www.fxtwitter.com',
+  'vxtwitter.com',
+  'www.vxtwitter.com',
+  'fixupx.com',
+  'fixvx.com',
+]);
+
+const ALLOWED_X_MEDIA_SUFFIXES = [
+  'twimg.com',
+  'x.com',
+  'twitter.com',
+  'fxtwitter.com',
+  'vxtwitter.com',
+];
+
+const API_UA = 'HydrogenBot/1.0 (+https://github.com/Lenoxlkz/Hydrogen-bot)';
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const MAX_AUDIO_SECONDS = Math.max(60, Number(process.env.YT_MAX_AUDIO_SECONDS) || 1500);
+const MAX_MEDIA_MB = Math.max(10, Math.min(95, Number(process.env.YT_MAX_MEDIA_MB) || 55));
+const MAX_MEDIA_BYTES = MAX_MEDIA_MB * 1024 * 1024;
+const MAX_CAROUSEL_ITEM_BYTES = 18 * 1024 * 1024;
+
+export interface XMeta {
+  url: string;
+  statusId: string;
+  title: string;
+  author: string;
+  photosCount: number;
+  videosCount: number;
+  itemsCount: number;
+  durationSeconds: number;
+}
+
+export interface DownloadedXMediaItem {
+  index: number;
+  mediaType: 'image' | 'video';
+  isGif?: boolean;
+  buffer: Buffer;
+  mimetype: string;
+  width: number;
+  height: number;
+  seconds: number;
+  jpegThumbnail?: Buffer;
+}
+
+export interface DownloadedXPost {
+  kind: 'media';
+  meta: XMeta;
+  items: DownloadedXMediaItem[];
+  engine: 'fxtwitter' | 'vxtwitter' | 'yt-dlp';
+}
+
+export interface DownloadedXVoice {
+  kind: 'voice';
+  meta: XMeta;
+  buffer: Buffer;
+  mimetype: 'audio/ogg; codecs=opus';
+  ptt: true;
+  seconds: number;
+  waveform?: Uint8Array;
+  engine: 'fxtwitter' | 'vxtwitter' | 'yt-dlp';
+}
+
+interface ResolvedXMediaSpec {
+  type: 'image' | 'video';
+  isGif?: boolean;
+  url: string;
+  fallbackUrl?: string;
+  width: number;
+  height: number;
+  durationSeconds: number;
+}
+
+interface ResolvedXPost {
+  meta: XMeta;
+  items: ResolvedXMediaSpec[];
+  engine: 'fxtwitter' | 'vxtwitter';
+}
+
+interface ParsedCookieInfo {
+  rawNetscape: string | null;
+  header: string | null;
+}
+
+async function checkBinary(cmd: string, arg: string = '-version'): Promise<boolean> {
+  try {
+    await execFileAsync(cmd, [arg], { timeout: 3000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getYtDlpBinary(): string {
+  const configured = process.env.YT_DLP_PATH?.trim();
+  if (configured && !/[;&|`$<>]/.test(configured)) {
+    return configured;
+  }
+  return 'yt-dlp';
+}
+
+function formatDurationClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${m}:${String(sec).padStart(2, '0')}`;
+}
+
+export function extractXStatusUrl(input: string): {
+  url: string;
+  username: string;
+  statusId: string;
+} {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    throw new Error('Debes indicar un enlace público de X (Twitter).');
+  }
+  const match = trimmed.match(/https?:\/\/[^\s]+/i);
+  const candidate = match ? match[0] : trimmed;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error('El enlace de X (Twitter) no es válido.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Solo se permiten enlaces HTTPS/HTTP oficiales de X (Twitter).');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_X_HOSTS.has(host)) {
+    throw new Error('Solo se permiten enlaces oficiales de X/Twitter (x.com o twitter.com).');
+  }
+
+  const pathMatch = parsed.pathname.match(/^\/(?:([A-Za-z0-9_]{1,30})\/status|i\/web\/status)\/(\d{5,25})/);
+  if (!pathMatch) {
+    throw new Error('El enlace debe apuntar a una publicación de X con "/status/<id>".');
+  }
+  const username = pathMatch[1] || 'i';
+  const statusId = pathMatch[2];
+  return {
+    url: `https://x.com/${username}/status/${statusId}`,
+    username,
+    statusId,
+  };
+}
+
+function isAllowedXMediaHost(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_X_MEDIA_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
+  } catch {
+    return false;
+  }
+}
+
+function maybeDecodeBase64Cookies(raw: string): string | null {
+  const compact = raw.replace(/\s+/g, '');
+  if (compact.length < 30 || compact.includes(';')) return null;
+  const eqIndex = compact.indexOf('=');
+  if (eqIndex !== -1 && eqIndex < compact.length - 2) return null;
+  if (!/^[A-Za-z0-9+/=_-]+$/.test(compact)) return null;
+  try {
+    const normalized = compact.replace(/-/g, '+').replace(/_/g, '/');
+    const decoded = Buffer.from(normalized, 'base64').toString('utf8').trim();
+    if (
+      decoded.includes('x.com\t') ||
+      decoded.includes('twitter.com\t') ||
+      decoded.includes('auth_token') ||
+      decoded.includes('# Netscape')
+    ) {
+      return decoded;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function parseNetscapeToHeader(content: string): string {
+  const pairs: string[] = [];
+  const seen = new Set<string>();
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+    const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
+    const parts = clean.split('\t');
+    if (parts.length < 7) continue;
+    const domain = parts[0].toLowerCase();
+    if (!domain.includes('x.com') && !domain.includes('twitter.com')) continue;
+    const expires = Number(parts[4] || 0);
+    if (expires > 0 && expires < nowSec) continue;
+    const name = parts[5].trim();
+    const value = parts[6].trim();
+    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value) || seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    pairs.push(`${name}=${value}`);
+  }
+  return pairs.join('; ');
+}
+
+function loadXCookies(): ParsedCookieInfo {
+  const rawB64 = process.env.X_COOKIES_B64?.trim() || '';
+  const rawHdr = process.env.X_COOKIES?.trim() || '';
+  const rawPath = process.env.X_COOKIES_PATH?.trim() || '';
+
+  const parseText = (raw: string): ParsedCookieInfo => {
+    const decoded = maybeDecodeBase64Cookies(raw) || raw;
+    const netscape = parseNetscapeToHeader(decoded);
+    const header = (netscape || decoded.replace(/^cookie:\s*/i, '').trim()) || null;
+    return { header, rawNetscape: netscape ? decoded : null };
+  };
+
+  if (rawB64) return parseText(rawB64);
+  if (rawHdr) return parseText(rawHdr);
+  if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
+    const resolved = path.resolve(process.cwd(), rawPath);
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      try {
+        return parseText(fs.readFileSync(resolved, 'utf8'));
+      } catch {
+        // Ignore unreadable file
+      }
+    }
+  }
+  return { header: null, rawNetscape: null };
+}
+
+function writeTempXCookies(jobDir: string, info: ParsedCookieInfo): string | null {
+  if (!info.header && !info.rawNetscape) return null;
+  const outPath = path.join(jobDir, 'x-cookies.tmp.txt');
+  if (info.rawNetscape) {
+    const lines = ['# Netscape HTTP Cookie File'];
+    for (const rawLine of info.rawNetscape.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+      const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
+      const parts = clean.split('\t');
+      if (parts.length < 7) continue;
+      const d = parts[0].toLowerCase();
+      if (!d.includes('x.com') && !d.includes('twitter.com')) continue;
+      lines.push(line);
+    }
+    fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
+    return outPath;
+  }
+  const expires = Math.floor(Date.now() / 1000) + 86_400;
+  const lines = ['# Netscape HTTP Cookie File'];
+  for (const chunk of (info.header || '').split(';')) {
+    const eq = chunk.indexOf('=');
+    if (eq === -1) continue;
+    const name = chunk.slice(0, eq).trim();
+    const value = chunk.slice(eq + 1).trim();
+    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value)) continue;
+    lines.push(`.x.com\tTRUE\t/\tTRUE\t${expires}\t${name}\t${value}`);
+  }
+  fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
+  return outPath;
+}
+
+function pickBestMp4Variant(
+  variants: any[] | undefined,
+  fallbackUrl: string,
+  preferCompact: boolean
+): { url: string; fallbackUrl?: string } {
+  const mp4s = Array.isArray(variants)
+    ? variants
+        .filter(
+          (v) =>
+            typeof v?.url === 'string' &&
+            v.url.startsWith('http') &&
+            (v.content_type === 'video/mp4' || /\.mp4(\?|$)/i.test(v.url)) &&
+            isAllowedXMediaHost(v.url)
+        )
+        .sort((a, b) => Number(b.bitrate || 0) - Number(a.bitrate || 0))
+    : [];
+
+  if (mp4s.length === 0) {
+    return { url: fallbackUrl };
+  }
+
+  // Prefer crisp H.264 MP4 within safe bitrate limits for fast WhatsApp delivery
+  const targetMaxBitrate = preferCompact ? 2_600_000 : 4_500_000;
+  const ideal = mp4s.find((v) => Number(v.bitrate || 0) > 0 && Number(v.bitrate) <= targetMaxBitrate);
+  const chosen = ideal || mp4s[0];
+  const lower = mp4s.length > 1 ? mp4s[mp4s.length - 1] : undefined;
+  return {
+    url: chosen.url,
+    fallbackUrl: lower && lower.url !== chosen.url ? lower.url : undefined,
+  };
+}
+
+function formatXAuthor(name?: string, handle?: string): string {
+  const cleanName = (name || '').trim();
+  const cleanHandle = (handle || '').replace(/^@/, '').trim();
+  if (cleanName && cleanHandle && cleanName.toLowerCase() !== cleanHandle.toLowerCase()) {
+    return `${cleanName} (@${cleanHandle})`;
+  }
+  return cleanHandle ? `@${cleanHandle}` : cleanName || 'X';
+}
+
+function buildXTitle(rawText: string | undefined, photosCount: number, videosCount: number): string {
+  const cleaned = String(rawText || '')
+    .replace(/https?:\/\/t\.co\/\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned) return cleaned.slice(0, 160);
+  if (videosCount > 0 && photosCount > 0) return 'Publicación multimedia de X';
+  if (videosCount > 1) return `${videosCount} videos de X`;
+  if (videosCount === 1) return 'Video de X';
+  if (photosCount > 1) return `${photosCount} fotos de X`;
+  return 'Publicación de X';
+}
+
+async function resolveViaFxTwitter(
+  canonicalUrl: string,
+  username: string,
+  statusId: string
+): Promise<ResolvedXPost> {
+  const res = await fetch(`https://api.fxtwitter.com/${username}/status/${statusId}`, {
+    headers: { 'User-Agent': API_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) {
+    if (res.status === 404) {
+      throw new Error('La publicación de X no existe o fue eliminada.');
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('La publicación de X es privada o requiere sesión (X_COOKIES_B64).');
+    }
+    throw new Error(`fxtwitter respondió HTTP ${res.status}`);
+  }
+  const json: any = await res.json();
+  const tweet = json?.tweet;
+  if (!tweet) {
+    throw new Error('fxtwitter no devolvió datos para esta publicación.');
+  }
+
+  let rawMedia: any[] = Array.isArray(tweet.media?.all) ? tweet.media.all : [];
+  if (rawMedia.length === 0 && Array.isArray(tweet.quote?.media?.all)) {
+    rawMedia = tweet.quote.media.all;
+  }
+  if (rawMedia.length === 0) {
+    throw new Error('Esta publicación de X no contiene fotos ni videos.');
+  }
+
+  const videoTotal = rawMedia.filter((m) => m?.type === 'video' || m?.type === 'gif').length;
+  const preferCompact = videoTotal > 1;
+
+  const items: ResolvedXMediaSpec[] = [];
+  for (const m of rawMedia) {
+    const type = String(m?.type || '').toLowerCase();
+    const url = typeof m?.url === 'string' ? m.url : '';
+    if (!url || !isAllowedXMediaHost(url)) continue;
+
+    if (type === 'photo') {
+      items.push({
+        type: 'image',
+        url,
+        width: Number(m.width || 0),
+        height: Number(m.height || 0),
+        durationSeconds: 0,
+      });
+    } else if (type === 'video' || type === 'gif') {
+      const picked = pickBestMp4Variant(m.variants, url, preferCompact);
+      items.push({
+        type: 'video',
+        isGif: type === 'gif',
+        url: picked.url,
+        fallbackUrl: picked.fallbackUrl,
+        width: Number(m.width || 0),
+        height: Number(m.height || 0),
+        durationSeconds: Math.max(0, Math.round(Number(m.duration || 0))),
+      });
+    }
+  }
+
+  if (items.length === 0) {
+    throw new Error('No se encontraron archivos multimedia descargables en la publicación de X.');
+  }
+
+  const photosCount = items.filter((x) => x.type === 'image').length;
+  const videosCount = items.length - photosCount;
+  const durationSeconds = items.reduce((max, it) => Math.max(max, it.durationSeconds), 0);
+
+  return {
+    meta: {
+      url: canonicalUrl,
+      statusId,
+      title: buildXTitle(tweet.text, photosCount, videosCount),
+      author: formatXAuthor(tweet.author?.name, tweet.author?.screen_name),
+      photosCount,
+      videosCount,
+      itemsCount: items.length,
+      durationSeconds,
+    },
+    items,
+    engine: 'fxtwitter',
+  };
+}
+
+async function resolveViaVxTwitter(
+  canonicalUrl: string,
+  username: string,
+  statusId: string
+): Promise<ResolvedXPost> {
+  const res = await fetch(`https://api.vxtwitter.com/${username}/status/${statusId}`, {
+    headers: { 'User-Agent': API_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) {
+    throw new Error(`vxtwitter respondió HTTP ${res.status}`);
+  }
+  const json: any = await res.json();
+  const rawMedia: any[] = Array.isArray(json?.media_extended) ? json.media_extended : [];
+  if (rawMedia.length === 0) {
+    throw new Error('Esta publicación de X no contiene fotos ni videos.');
+  }
+
+  const items: ResolvedXMediaSpec[] = [];
+  for (const m of rawMedia) {
+    const type = String(m?.type || '').toLowerCase();
+    const url = typeof m?.url === 'string' ? m.url : '';
+    if (!url || !isAllowedXMediaHost(url)) continue;
+
+    if (type === 'image' || type === 'photo') {
+      const highResUrl = url.includes('pbs.twimg.com') && !url.includes('name=') ? `${url}?name=orig` : url;
+      items.push({
+        type: 'image',
+        url: highResUrl,
+        fallbackUrl: url !== highResUrl ? url : undefined,
+        width: Number(m.size?.width || 0),
+        height: Number(m.size?.height || 0),
+        durationSeconds: 0,
+      });
+    } else if (type === 'video' || type === 'gif') {
+      items.push({
+        type: 'video',
+        isGif: type === 'gif',
+        url,
+        width: Number(m.size?.width || 0),
+        height: Number(m.size?.height || 0),
+        durationSeconds: Math.max(0, Math.round(Number(m.duration_millis || 0) / 1000)),
+      });
+    }
+  }
+
+  if (items.length === 0) {
+    throw new Error('No se encontraron archivos multimedia descargables en X.');
+  }
+
+  const photosCount = items.filter((x) => x.type === 'image').length;
+  const videosCount = items.length - photosCount;
+  const durationSeconds = items.reduce((max, it) => Math.max(max, it.durationSeconds), 0);
+
+  return {
+    meta: {
+      url: canonicalUrl,
+      statusId,
+      title: buildXTitle(json.text, photosCount, videosCount),
+      author: formatXAuthor(json.user_name, json.user_screen_name),
+      photosCount,
+      videosCount,
+      itemsCount: items.length,
+      durationSeconds,
+    },
+    items,
+    engine: 'vxtwitter',
+  };
+}
+
+async function resolveXPost(rawInput: string): Promise<ResolvedXPost> {
+  const { url, username, statusId } = extractXStatusUrl(rawInput);
+  try {
+    return await resolveViaFxTwitter(url, username, statusId);
+  } catch (fxErr: any) {
+    console.warn('[X] fxtwitter fallo -> vxtwitter:', fxErr?.message || fxErr);
+    return await resolveViaVxTwitter(url, username, statusId);
+  }
+}
+
+export async function resolveXMeta(rawInput: string): Promise<XMeta> {
+  const resolved = await resolveXPost(rawInput);
+  return resolved.meta;
+}
+
+async function downloadXBuffer(
+  url: string,
+  expectedType: 'image' | 'video',
+  maxBytes: number
+): Promise<{ buffer: Buffer; mimetype: string }> {
+  if (!isAllowedXMediaHost(url)) {
+    throw new Error('La URL de medios no pertenece a un CDN permitido de X.');
+  }
+  const res = await fetch(url, {
+    redirect: 'follow',
+    headers: {
+      'User-Agent': BROWSER_UA,
+      Accept: expectedType === 'video' ? 'video/mp4,video/*;q=0.9,*/*;q=0.8' : 'image/*,*/*;q=0.8',
+    },
+    signal: AbortSignal.timeout(expectedType === 'video' ? 45_000 : 25_000),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} descargando ${expectedType === 'video' ? 'video' : 'imagen'} de X`);
+  }
+  if (res.url && !isAllowedXMediaHost(res.url)) {
+    throw new Error('Redirección fuera de los dominios CDN permitidos de X.');
+  }
+  const contentLen = Number(res.headers.get('content-length') || 0);
+  if (contentLen > maxBytes) {
+    throw new Error(`El archivo supera el límite permitido (${Math.round(maxBytes / 1024 / 1024)} MB).`);
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (buffer.length === 0 || buffer.length > maxBytes) {
+    throw new Error('Archivo de X vacío o demasiado grande.');
+  }
+  const rawCt = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const mimetype =
+    expectedType === 'video'
+      ? 'video/mp4'
+      : rawCt.startsWith('image/')
+      ? rawCt
+      : 'image/jpeg';
+  return { buffer, mimetype };
+}
+
+async function probeMediaInfo(filePath: string): Promise<{
+  durationSeconds: number;
+  width: number;
+  height: number;
+  hasAudio: boolean;
+}> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath],
+      { timeout: 10_000 }
+    );
+    const parsed = JSON.parse(stdout || '{}');
+    const streams: any[] = Array.isArray(parsed.streams) ? parsed.streams : [];
+    const v = streams.find((s) => s.codec_type === 'video');
+    const a = streams.find((s) => s.codec_type === 'audio');
+    const dur = Number(parsed?.format?.duration || v?.duration || a?.duration || 0);
+    return {
+      durationSeconds: Number.isFinite(dur) ? Math.max(1, Math.round(dur)) : 0,
+      width: Number(v?.width || 0),
+      height: Number(v?.height || 0),
+      hasAudio: Boolean(a),
+    };
+  } catch {
+    return { durationSeconds: 0, width: 0, height: 0, hasAudio: false };
+  }
+}
+
+async function extractVideoFrameJpeg(mp4Path: string, thumbPath: string): Promise<Buffer | undefined> {
+  try {
+    await execFileAsync(
+      'ffmpeg',
+      ['-y', '-ss', '0.5', '-i', mp4Path, '-vframes', '1', '-vf', 'scale=320:-1', '-q:v', '6', thumbPath],
+      { timeout: 10_000 }
+    );
+    if (fs.existsSync(thumbPath)) return fs.readFileSync(thumbPath);
+  } catch {
+    // Ignore thumbnail extraction errors
+  }
+  return undefined;
+}
+
+async function computeAudioWaveform(audioFilePath: string): Promise<Uint8Array | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ffmpeg',
+      ['-i', audioFilePath, '-ac', '1', '-ar', '2000', '-f', 's16le', 'pipe:1'],
+      { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: 15_000 }
+    );
+    const totalSamples = Math.floor(stdout.length / 2);
+    if (totalSamples < 64) return undefined;
+    const samplesCount = 64;
+    const blockSize = Math.max(1, Math.floor(totalSamples / samplesCount));
+    const filtered: number[] = [];
+    for (let i = 0; i < samplesCount; i++) {
+      const start = i * blockSize;
+      let sum = 0;
+      let count = 0;
+      for (let j = 0; j < blockSize && start + j < totalSamples; j++) {
+        sum += Math.abs(stdout.readInt16LE((start + j) * 2));
+        count++;
+      }
+      filtered.push(count > 0 ? sum / count : 0);
+    }
+    const maxPeak = Math.max(...filtered, 1);
+    return new Uint8Array(
+      filtered.map((n) => Math.min(100, Math.max(2, Math.round((n / maxPeak) * 100))))
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+async function runYtDlpX(url: string, jobDir: string, mode: 'video' | 'audio'): Promise<string> {
+  const bin = getYtDlpBinary();
+  const cookiesPath = writeTempXCookies(jobDir, loadXCookies());
+  const outTpl = path.join(jobDir, 'x-source.%(ext)s');
+  const args = [
+    '--no-playlist',
+    '--no-warnings',
+    '--restrict-filenames',
+    '--max-filesize',
+    `${MAX_MEDIA_MB}M`,
+    '-o',
+    outTpl,
+  ];
+  if (cookiesPath) {
+    args.push('--cookies', cookiesPath);
+  }
+  if (mode === 'video') {
+    args.push('-f', 'best[ext=mp4]/best', '--merge-output-format', 'mp4');
+  } else {
+    args.push('-f', 'bestaudio/best');
+  }
+  args.push('--', url);
+
+  await execFileAsync(bin, args, { timeout: 90_000, maxBuffer: 4 * 1024 * 1024 });
+  const files = fs
+    .readdirSync(jobDir)
+    .filter((f) => f.startsWith('x-source.') && !f.endsWith('.part') && !f.endsWith('.ytdl'));
+  if (files.length === 0) {
+    throw new Error('yt-dlp terminó sin generar archivo de X.');
+  }
+  return path.join(jobDir, files[0]);
+}
+
+export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost> {
+  const target = extractXStatusUrl(rawInput);
+  const [hasFfmpeg, hasFfprobe, hasYtDlp] = await Promise.all([
+    checkBinary('ffmpeg', '-version'),
+    checkBinary('ffprobe', '-version'),
+    checkBinary(getYtDlpBinary(), '--version'),
+  ]);
+
+  let resolved: ResolvedXPost | null = null;
+  let lastError = 'No se pudo obtener la publicación de X.';
+
+  try {
+    resolved = await resolveXPost(target.url);
+  } catch (err: any) {
+    lastError = err?.message || lastError;
+    console.warn('[X] resolve fallo:', lastError);
+  }
+
+  if (resolved) {
+    const isSingle = resolved.items.length === 1;
+    const maxItemBytes = isSingle ? MAX_MEDIA_BYTES : MAX_CAROUSEL_ITEM_BYTES;
+    const results: Array<DownloadedXMediaItem | null> = new Array(resolved.items.length).fill(null);
+
+    const concurrency = 4;
+    let nextIdx = 0;
+    const workers = Array.from({ length: Math.min(concurrency, resolved.items.length) }, async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= resolved!.items.length) break;
+        const spec = resolved!.items[idx];
+        try {
+          let downloaded: { buffer: Buffer; mimetype: string };
+          try {
+            downloaded = await downloadXBuffer(spec.url, spec.type, maxItemBytes);
+          } catch (primaryErr) {
+            if (!spec.fallbackUrl) throw primaryErr;
+            downloaded = await downloadXBuffer(spec.fallbackUrl, spec.type, maxItemBytes);
+          }
+
+          let jpegThumbnail: Buffer | undefined;
+          let width = spec.width;
+          let height = spec.height;
+          let seconds = spec.durationSeconds;
+
+          if (isSingle && spec.type === 'video' && hasFfmpeg) {
+            const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xv-'));
+            try {
+              const tmpMp4 = path.join(jobDir, 'v.mp4');
+              fs.writeFileSync(tmpMp4, downloaded.buffer);
+              const [probe, thumb] = await Promise.all([
+                hasFfprobe ? probeMediaInfo(tmpMp4) : Promise.resolve(null),
+                extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg')),
+              ]);
+              if (probe?.width) width = probe.width;
+              if (probe?.height) height = probe.height;
+              if (probe?.durationSeconds) seconds = probe.durationSeconds;
+              jpegThumbnail = thumb;
+            } finally {
+              fs.rmSync(jobDir, { recursive: true, force: true });
+            }
+          }
+
+          results[idx] = {
+            index: idx + 1,
+            mediaType: spec.type,
+            isGif: spec.isGif,
+            buffer: downloaded.buffer,
+            mimetype: downloaded.mimetype,
+            width,
+            height,
+            seconds,
+            jpegThumbnail,
+          };
+        } catch (err: any) {
+          console.warn(`[X] item #${idx + 1} (${spec.type}) fallo:`, err?.message || err);
+        }
+      }
+    });
+
+    await Promise.all(workers);
+    const items = results.filter((x): x is DownloadedXMediaItem => Boolean(x));
+    if (items.length === 0) {
+      throw new Error('No se pudo descargar ningún archivo multimedia de la publicación de X.');
+    }
+
+    const videosCount = items.filter((x) => x.mediaType === 'video').length;
+    const photosCount = items.length - videosCount;
+    console.log(
+      `[X] media OK engine=${resolved.engine} count=${items.length}/${resolved.items.length} videos=${videosCount} photos=${photosCount}`
+    );
+
+    return {
+      kind: 'media',
+      meta: {
+        ...resolved.meta,
+        photosCount,
+        videosCount,
+        itemsCount: items.length,
+      },
+      items,
+      engine: resolved.engine,
+    };
+  }
+
+  // Optional fallback via yt-dlp for protected/age-gated posts when cookies are configured
+  if (hasYtDlp) {
+    const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xyt-'));
+    try {
+      const sourcePath = await runYtDlpX(target.url, jobDir, 'video');
+      const stats = fs.statSync(sourcePath);
+      if (stats.size > MAX_MEDIA_BYTES) {
+        throw new Error(`El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite (${MAX_MEDIA_MB} MB).`);
+      }
+      const [probe, thumb] = await Promise.all([
+        hasFfprobe ? probeMediaInfo(sourcePath) : Promise.resolve(null),
+        hasFfmpeg ? extractVideoFrameJpeg(sourcePath, path.join(jobDir, 't.jpg')) : Promise.resolve(undefined),
+      ]);
+      const buffer = fs.readFileSync(sourcePath);
+      console.log(`[X] media OK engine=yt-dlp count=1/1 sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}`);
+      return {
+        kind: 'media',
+        meta: {
+          url: target.url,
+          statusId: target.statusId,
+          title: 'Video de X',
+          author: `@${target.username}`,
+          photosCount: 0,
+          videosCount: 1,
+          itemsCount: 1,
+          durationSeconds: probe?.durationSeconds || 1,
+        },
+        items: [
+          {
+            index: 1,
+            mediaType: 'video',
+            buffer,
+            mimetype: 'video/mp4',
+            width: probe?.width || 0,
+            height: probe?.height || 0,
+            seconds: probe?.durationSeconds || 1,
+            jpegThumbnail: thumb,
+          },
+        ],
+        engine: 'yt-dlp',
+      };
+    } finally {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    }
+  }
+
+  throw new Error(lastError);
+}
+
+export async function downloadXVoiceNote(rawInput: string): Promise<DownloadedXVoice> {
+  const target = extractXStatusUrl(rawInput);
+  const [hasFfmpeg, hasFfprobe, hasYtDlp] = await Promise.all([
+    checkBinary('ffmpeg', '-version'),
+    checkBinary('ffprobe', '-version'),
+    checkBinary(getYtDlpBinary(), '--version'),
+  ]);
+  if (!hasFfmpeg) {
+    throw new Error('Falta "ffmpeg" en el servidor para convertir el audio de X a Nota de Voz OGG/Opus.');
+  }
+
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xa-'));
+  try {
+    let sourcePath = '';
+    let meta: XMeta = {
+      url: target.url,
+      statusId: target.statusId,
+      title: 'Audio de X',
+      author: `@${target.username}`,
+      photosCount: 0,
+      videosCount: 0,
+      itemsCount: 0,
+      durationSeconds: 0,
+    };
+    let engine: 'fxtwitter' | 'vxtwitter' | 'yt-dlp' = 'fxtwitter';
+    let lastError = 'No se pudo obtener un video con audio en esta publicación de X.';
+
+    try {
+      const resolved = await resolveXPost(target.url);
+      meta = resolved.meta;
+      engine = resolved.engine;
+      const firstVideo = resolved.items.find((x) => x.type === 'video');
+      if (!firstVideo) {
+        throw new Error('Esta publicación de X solo contiene fotos (sin pista de audio).');
+      }
+      if (firstVideo.durationSeconds > MAX_AUDIO_SECONDS) {
+        throw new Error(`El audio supera el límite de ${Math.round(MAX_AUDIO_SECONDS / 60)} minutos.`);
+      }
+      const downloaded = await downloadXBuffer(firstVideo.url, 'video', MAX_MEDIA_BYTES);
+      sourcePath = path.join(jobDir, 'x-raw.mp4');
+      fs.writeFileSync(sourcePath, downloaded.buffer);
+    } catch (err: any) {
+      lastError = err?.message || lastError;
+      console.warn('[X] audio resolve fallo:', lastError);
+      sourcePath = '';
+    }
+
+    if (!sourcePath && hasYtDlp) {
+      try {
+        sourcePath = await runYtDlpX(target.url, jobDir, 'audio');
+        engine = 'yt-dlp';
+      } catch (err: any) {
+        lastError = err?.message || lastError;
+        console.warn('[X] audio yt-dlp fallo:', lastError);
+        sourcePath = '';
+      }
+    }
+
+    if (!sourcePath) {
+      throw new Error(lastError);
+    }
+
+    if (hasFfprobe) {
+      const srcProbe = await probeMediaInfo(sourcePath);
+      if (!srcProbe.hasAudio) {
+        throw new Error('Este video de X no contiene pista de audio.');
+      }
+    }
+
+    const oggPath = path.join(jobDir, 'voice-x.ogg');
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-i',
+        sourcePath,
+        '-vn',
+        '-c:a',
+        'libopus',
+        '-b:a',
+        '48k',
+        '-ac',
+        '1',
+        '-ar',
+        '48000',
+        '-application',
+        'audio',
+        oggPath,
+      ],
+      { timeout: 90_000 }
+    );
+
+    const stats = fs.statSync(oggPath);
+    if (stats.size > MAX_MEDIA_BYTES) {
+      throw new Error(`La nota de voz supera el límite máximo (${MAX_MEDIA_MB} MB).`);
+    }
+
+    const [probe, waveform] = await Promise.all([
+      hasFfprobe ? probeMediaInfo(oggPath) : Promise.resolve(null),
+      computeAudioWaveform(oggPath),
+    ]);
+
+    const durSec = probe?.durationSeconds || meta.durationSeconds || 1;
+    console.log(
+      `[X] audio OK engine=${engine} sizeKB=${Math.round(stats.size / 1024)} dur=${formatDurationClock(durSec)}`
+    );
+
+    return {
+      kind: 'voice',
+      meta,
+      buffer: fs.readFileSync(oggPath),
+      mimetype: 'audio/ogg; codecs=opus',
+      ptt: true,
+      seconds: durSec,
+      waveform,
+      engine,
+    };
+  } finally {
+    fs.rmSync(jobDir, { recursive: true, force: true });
+  }
+}

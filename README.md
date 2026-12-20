@@ -18,6 +18,8 @@ Ecosistema completo y 100% autoalojado para vincular tu cuenta de WhatsApp media
     - `!play <canción o video>`: busca por nombre en YouTube y lo envía directo como Nota de Voz.
     - `!tt <enlace TikTok>` *(alias: `!tiktok`, `!ttv`, `!ttfotos`)*: descarga videos **sin marca de agua** (MP4 nativo) y publicaciones de fotos/banners como **cards verticales con scroll horizontal** (carrusel en WhatsApp).
     - `!tta <enlace TikTok>` *(alias: `!ttaudio`, `!ttvoz`)*: extrae el audio de TikTok como **Nota de Voz (PTT)**.
+    - `!x <enlace X/Twitter>` *(alias: `!tw`, `!twitter`, `!xv`, `!xfotos`)*: descarga fotos, videos y GIFs de X; varias fotos o videos se envían en **carrusel horizontal** en WhatsApp.
+    - `!xa <enlace X/Twitter>` *(alias: `!xaudio`, `!xvoz`, `!twa`)*: extrae el audio de un video de X como **Nota de Voz (PTT)**.
   - `1.4 Utilidades`: herramientas y consultas personalizadas.
   - `1.5 Moderación`: `!permisos` (solo propietario) para activar/desactivar respuestas a otros, grupos o chats privados (`on`/`off`).
   - `1.6 General`: comandos varios.
@@ -191,6 +193,7 @@ YT_COOKIES_PATH=""
 YT_COOKIES=""
 YT_COOKIES_B64=""
 TIKTOK_COOKIES_B64=""
+X_COOKIES_B64=""
 ```
 
 > **Tip sobre cookies de YouTube:** exporta `cookies.txt` en formato **Netscape** desde **`www.youtube.com`** en escritorio (por ejemplo con *Get cookies.txt LOCALLY*) para que incluya `SAPISID`, `SID` y `LOGIN_INFO`. Si tu hosting (como Altare) solo acepta variables de texto en una línea, usa el convertidor **100% local** en la pestaña **Ajustes** del panel para copiar `YT_COOKIES_B64=...` directo. Los valores `SAPISIDHASH`, `SAPISID1PHASH` y `SAPISID3PHASH` no funcionan.
