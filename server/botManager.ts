@@ -1241,24 +1241,54 @@ class BotManager {
     msg: any,
     remoteJid: string,
     photos: DownloadedTikTokPhotos
-  ): Promise<'carousel' | 'images'> {
+  ): Promise<'carousel' | 'media'> {
     const total = photos.images.length;
+    const liveCount = photos.images.filter((item) => item.mediaType === 'video').length;
+    const staticCount = total - liveCount;
     const postUrl = photos.meta.url;
     const cleanTitle = photos.meta.title.replace(/\s+/g, ' ').trim().slice(0, 120);
 
-    // Single photo -> send directly as native WhatsApp image
-    if (total === 1) {
+    const summaryNoun =
+      liveCount === total
+        ? `${total} videos animados`
+        : liveCount > 0
+        ? `${liveCount} videos animados y ${staticCount} fotos`
+        : `${total} fotos`;
+
+    const sendSingleSlide = async (
+      item: (typeof photos.images)[number],
+      caption: string,
+      quoteMsg: any | undefined
+    ) => {
+      const payload =
+        item.mediaType === 'video'
+          ? {
+              video: item.buffer,
+              mimetype: 'video/mp4',
+              caption,
+              gifPlayback: false,
+            }
+          : {
+              image: item.buffer,
+              mimetype: item.mimetype,
+              caption,
+            };
       const sent = await sock.sendMessage(
         remoteJid,
-        {
-          image: photos.images[0].buffer,
-          mimetype: photos.images[0].mimetype,
-          caption: `*${cleanTitle}*\nAutor: ${photos.meta.author} · TikTok`,
-        },
-        { quoted: msg }
+        payload as unknown as Baileys.AnyMessageContent,
+        quoteMsg ? { quoted: quoteMsg } : undefined
       );
       this.trackSentMessage(sent);
-      return 'images';
+    };
+
+    // Single slide -> send directly as native WhatsApp video or image
+    if (total === 1) {
+      await sendSingleSlide(
+        photos.images[0],
+        `*${cleanTitle}*\nAutor: ${photos.meta.author} · TikTok`,
+        msg
+      );
+      return 'media';
     }
 
     const MAX_CARDS_PER_CAROUSEL = 10; // WhatsApp hard limit per carouselMessage
@@ -1271,48 +1301,51 @@ class BotManager {
     const hscrollCardType =
       baileysNS.proto?.Message?.InteractiveMessage?.CarouselMessage?.CarouselCardType
         ?.HSCROLL_CARDS ?? 1;
-    let sentPhotoCount = 0;
+    let sentSlideCount = 0;
 
     try {
       for (let partIdx = 0; partIdx < totalParts; partIdx++) {
         const chunk = chunks[partIdx];
-        // A single-card trailing batch is sent cleanly as a regular image (carousels require >=2 cards)
+        // A single-card trailing batch is sent cleanly as a regular video/image (carousels require >=2 cards)
         if (chunk.length === 1) {
           const single = chunk[0];
-          const sent = await sock.sendMessage(
-            remoteJid,
-            {
-              image: single.buffer,
-              mimetype: single.mimetype,
-              caption: `Foto ${single.index}/${total} · *${cleanTitle}*\n${photos.meta.author}`,
-            },
-            { quoted: msg }
+          const label = single.mediaType === 'video' ? 'Video' : 'Foto';
+          await sendSingleSlide(
+            single,
+            `${label} ${single.index}/${total} · *${cleanTitle}*\n${photos.meta.author}`,
+            msg
           );
-          this.trackSentMessage(sent);
-          sentPhotoCount += 1;
+          sentSlideCount += 1;
           console.log(
-            `[TikTok] carousel trailing image OK part=${partIdx + 1}/${totalParts} photo=${single.index}/${total}`
+            `[TikTok] carousel trailing ${single.mediaType} OK part=${partIdx + 1}/${totalParts} slide=${single.index}/${total}`
           );
           continue;
         }
 
         const partLabel =
           totalParts > 1 ? ` (parte ${partIdx + 1}/${totalParts})` : '';
+        const chunkLiveCount = chunk.filter((x) => x.mediaType === 'video').length;
 
         // Native Baileys 7.2.0 interactive.carousel API ensures sendMessage attaches
         // the mandatory <biz><interactive type="native_flow"> stanza node automatically.
         const carouselPayload = {
           interactive: {
-            body: `*${cleanTitle}*\n${photos.meta.author} · ${total} fotos${partLabel}`,
+            body: `*${cleanTitle}*\n${photos.meta.author} · ${summaryNoun}${partLabel}`,
             footer: 'Desliza horizontalmente para ver más · TikTok',
             carousel: {
               cardType: hscrollCardType,
               messageVersion: 1,
               cards: chunk.map((item) => ({
-                header: {
-                  title: `Foto ${item.index}/${total}`,
-                  image: item.buffer,
-                },
+                header:
+                  item.mediaType === 'video'
+                    ? {
+                        title: `Video ${item.index}/${total}`,
+                        video: item.buffer,
+                      }
+                    : {
+                        title: `Foto ${item.index}/${total}`,
+                        image: item.buffer,
+                      },
                 body: cleanTitle || photos.meta.author,
                 buttons: [
                   {
@@ -1329,39 +1362,32 @@ class BotManager {
 
         const sent = await sock.sendMessage(remoteJid, carouselPayload, { quoted: msg });
         this.trackSentMessage(sent);
-        sentPhotoCount += chunk.length;
+        sentSlideCount += chunk.length;
         console.log(
-          `[TikTok] carousel OK part=${partIdx + 1}/${totalParts} cards=${chunk.length}`
+          `[TikTok] carousel OK part=${partIdx + 1}/${totalParts} cards=${chunk.length} videos=${chunkLiveCount} photos=${chunk.length - chunkLiveCount}`
         );
       }
       return 'carousel';
     } catch (carouselErr: any) {
       console.warn(
-        '[TikTok] carousel fallo -> fallback imágenes:',
+        '[TikTok] carousel fallo -> fallback archivos:',
         carouselErr?.message || carouselErr
       );
     }
 
-    // Fallback: send remaining photos sequentially as standard WhatsApp images without duplicates
-    const remaining = photos.images.slice(sentPhotoCount);
+    // Fallback: send remaining slides sequentially as standard WhatsApp videos/images without duplicates
+    const remaining = photos.images.slice(sentSlideCount);
     for (let i = 0; i < remaining.length; i++) {
       const item = remaining[i];
-      const sent = await sock.sendMessage(
-        remoteJid,
-        {
-          image: item.buffer,
-          mimetype: item.mimetype,
-          caption:
-            sentPhotoCount === 0 && i === 0
-              ? `*${cleanTitle}*\n${photos.meta.author} · Foto ${item.index}/${total}`
-              : `Foto ${item.index}/${total}`,
-        },
-        sentPhotoCount === 0 && i === 0 ? { quoted: msg } : undefined
-      );
-      this.trackSentMessage(sent);
+      const label = item.mediaType === 'video' ? 'Video' : 'Foto';
+      const caption =
+        sentSlideCount === 0 && i === 0
+          ? `*${cleanTitle}*\n${photos.meta.author} · ${label} ${item.index}/${total}`
+          : `${label} ${item.index}/${total}`;
+      await sendSingleSlide(item, caption, sentSlideCount === 0 && i === 0 ? msg : undefined);
     }
-    console.log(`[TikTok] fallback imágenes OK count=${remaining.length}`);
-    return 'images';
+    console.log(`[TikTok] fallback archivos OK count=${remaining.length}`);
+    return 'media';
   }
 
   private async handleTikTokWhatsAppCommand(
@@ -1408,7 +1434,7 @@ class BotManager {
             source: 'whatsapp',
             command: `${prefix}${matched.invokedTrigger}`,
             sender: `${senderName} (+${senderRaw})`,
-            summary: `TikTok fotos (${media.images.length}) enviadas como ${deliveryMode === 'carousel' ? 'carrusel horizontal' : 'imágenes'} (${media.engine})`,
+            summary: `TikTok slides (${media.images.length}: ${media.liveCount} videos animados, ${media.images.length - media.liveCount} fotos) enviados como ${deliveryMode === 'carousel' ? 'carrusel horizontal' : 'archivos'} (${media.engine})`,
             latencyMs: elapsedMs,
           });
           await sock
@@ -1770,17 +1796,25 @@ class BotManager {
       try {
         const [meta, caps] = await Promise.all([resolveTikTokMeta(query), getMediaCapabilities()]);
         const isPhotoPost = meta.postType === 'photos' && (meta.imagesCount || 0) > 0;
+        const liveCount = meta.liveCount || 0;
+        const staticCount = (meta.imagesCount || 0) - liveCount;
+        const slidesDesc =
+          liveCount > 0 && staticCount > 0
+            ? `${liveCount} videos animados y ${staticCount} fotos`
+            : liveCount > 0
+            ? `${liveCount} videos animados`
+            : `${meta.imagesCount} fotos`;
         const modeLabel =
           triggerKey === 'tta'
             ? 'Nota de Voz WhatsApp PTT (OGG Opus + waveform)'
             : isPhotoPost
-            ? `Carrusel horizontal WhatsApp (${meta.imagesCount} cards verticales)`
+            ? `Carrusel horizontal WhatsApp (${slidesDesc})`
             : 'Video nativo sin marca de agua (MP4 H.264/AAC)';
         const output =
           `TikTok resuelto correctamente:\n` +
           `• Título: ${meta.title}\n` +
           `• Autor: ${meta.author}\n` +
-          `• Tipo: ${isPhotoPost ? `Publicación de fotos (${meta.imagesCount} imágenes)` : `Video (${meta.durationSeconds}s)`}\n` +
+          `• Tipo: ${isPhotoPost ? `Slides (${slidesDesc})` : `Video (${meta.durationSeconds}s)`}\n` +
           `• Formato WhatsApp: ${modeLabel}\n` +
           `• Motor servidor: ${caps.ffmpeg ? 'ffmpeg OK' : 'ffmpeg faltante'} · directo/tikwm${caps.ytDlp ? '/yt-dlp' : ''}`;
         return {

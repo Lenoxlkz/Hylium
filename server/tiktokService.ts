@@ -45,10 +45,12 @@ export interface TikTokMeta {
   coverUrl?: string;
   postType?: 'video' | 'photos';
   imagesCount?: number;
+  liveCount?: number;
 }
 
 export interface DownloadedTikTokPhotoItem {
   index: number;
+  mediaType: 'image' | 'video';
   buffer: Buffer;
   mimetype: string;
   width: number;
@@ -59,6 +61,7 @@ export interface DownloadedTikTokPhotos {
   kind: 'photos';
   meta: TikTokMeta;
   images: DownloadedTikTokPhotoItem[];
+  liveCount: number;
   engine: 'tiktok-direct' | 'tikwm';
 }
 
@@ -275,6 +278,7 @@ function mergeCookieHeaders(a?: string | null, b?: string | null): string {
 
 interface ResolvedTikTokImageSpec {
   url: string;
+  liveVideoUrl?: string;
   width: number;
   height: number;
 }
@@ -447,10 +451,30 @@ async function resolveTikTokViaTikWm(rawUrl: string): Promise<ResolvedTikTokDire
     throw new Error(json?.msg || 'No se pudo obtener la publicación vía tikwm.');
   }
   const d = json.data;
-  const rawImages: string[] = Array.isArray(d.images)
-    ? d.images.filter((u: unknown): u is string => typeof u === 'string' && u.startsWith('http'))
-    : [];
-  const images: ResolvedTikTokImageSpec[] = rawImages.map((u) => ({ url: u, width: 0, height: 0 }));
+  const rawImages: unknown[] = Array.isArray(d.images) ? d.images : [];
+  const rawLiveImages: unknown[] = Array.isArray(d.live_images) ? d.live_images : [];
+  const totalSlides = Math.max(rawImages.length, rawLiveImages.length);
+  const images: ResolvedTikTokImageSpec[] = [];
+  for (let idx = 0; idx < totalSlides; idx++) {
+    const imgCandidate = rawImages[idx];
+    const imgUrl =
+      typeof imgCandidate === 'string' && imgCandidate.startsWith('http') ? imgCandidate : '';
+    const liveCandidate = rawLiveImages[idx];
+    const liveVideoUrl =
+      typeof liveCandidate === 'string' &&
+      liveCandidate.startsWith('http') &&
+      isAllowedMediaHost(liveCandidate)
+        ? liveCandidate
+        : undefined;
+    if (!imgUrl && !liveVideoUrl) continue;
+    images.push({
+      url: imgUrl,
+      liveVideoUrl,
+      width: 0,
+      height: 0,
+    });
+  }
+  const liveCount = images.filter((x) => Boolean(x.liveVideoUrl)).length;
   const isPhotos = images.length > 0;
   const videoUrl = isPhotos ? null : d.hdplay || d.play || null;
   const audioUrl = d.music || d.music_info?.play || null;
@@ -469,6 +493,7 @@ async function resolveTikTokViaTikWm(rawUrl: string): Promise<ResolvedTikTokDire
       coverUrl: d.cover || undefined,
       postType: isPhotos ? 'photos' : 'video',
       imagesCount: images.length,
+      liveCount,
     },
     videoUrl,
     audioUrl,
@@ -476,6 +501,47 @@ async function resolveTikTokViaTikWm(rawUrl: string): Promise<ResolvedTikTokDire
     cookieHeader: '',
     engine: 'tikwm',
   };
+}
+
+/**
+ * TikTok desktop HTML omits Live Photo / animated banner MP4 streams from imagePost.images[].
+ * Enrich Photo Mode posts via tikwm so animated slides and video banners are delivered as MP4 videos.
+ */
+async function enrichPhotoPostWithLiveImages(
+  rawUrl: string,
+  resolved: ResolvedTikTokDirect
+): Promise<ResolvedTikTokDirect> {
+  if (resolved.images.length === 0) return resolved;
+  const existingLive = resolved.images.filter((x) => Boolean(x.liveVideoUrl)).length;
+  if (existingLive > 0) return resolved;
+
+  try {
+    const wm = await resolveTikTokViaTikWm(rawUrl);
+    const wmLiveCount = wm.images.filter((x) => Boolean(x.liveVideoUrl)).length;
+    if (wmLiveCount === 0) {
+      return resolved;
+    }
+
+    const merged = resolved.images.map((item, idx) => ({
+      ...item,
+      liveVideoUrl: wm.images[idx]?.liveVideoUrl || item.liveVideoUrl,
+    }));
+    const totalLive = merged.filter((x) => Boolean(x.liveVideoUrl)).length;
+    console.log(`[TikTok] live_images detectados: ${totalLive}/${merged.length}`);
+
+    return {
+      ...resolved,
+      images: merged,
+      meta: {
+        ...resolved.meta,
+        liveCount: totalLive,
+      },
+      engine: 'tikwm',
+    };
+  } catch (err: any) {
+    console.warn('[TikTok] live_images check (tikwm) fallo:', err?.message || err);
+    return resolved;
+  }
 }
 
 async function downloadMediaFile(
@@ -658,7 +724,9 @@ export async function resolveTikTokMeta(rawInput: string): Promise<TikTokMeta> {
   const url = extractTikTokUrl(rawInput);
   try {
     const direct = await resolveTikTokPageDirect(url);
-    return direct.meta;
+    const enriched =
+      direct.images.length > 0 ? await enrichPhotoPostWithLiveImages(url, direct) : direct;
+    return enriched.meta;
   } catch {
     try {
       const wm = await resolveTikTokViaTikWm(url);
@@ -708,6 +776,44 @@ async function downloadImageBuffer(
   };
 }
 
+async function downloadLiveVideoBuffer(
+  url: string,
+  cookieHeader: string,
+  maxBytes: number = 15 * 1024 * 1024
+): Promise<{ buffer: Buffer; mimetype: string }> {
+  if (!isAllowedMediaHost(url)) {
+    throw new Error('La URL de video animado no pertenece a un CDN permitido de TikTok.');
+  }
+  const res = await fetch(url, {
+    redirect: 'follow',
+    headers: {
+      'User-Agent': BROWSER_UA,
+      Referer: 'https://www.tiktok.com/',
+      Accept: 'video/mp4,video/*;q=0.9,*/*;q=0.8',
+      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} descargando video animado de TikTok`);
+  }
+  if (res.url && !isAllowedMediaHost(res.url)) {
+    throw new Error('Redirección de video animado fuera de dominios CDN permitidos.');
+  }
+  const contentLen = Number(res.headers.get('content-length') || 0);
+  if (contentLen > maxBytes) {
+    throw new Error('Un video animado supera el límite de tamaño permitido (15 MB).');
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (buffer.length === 0 || buffer.length > maxBytes) {
+    throw new Error('Video animado vacío o demasiado grande.');
+  }
+  return {
+    buffer,
+    mimetype: 'video/mp4',
+  };
+}
+
 async function downloadAllTikTokPhotos(
   resolved: ResolvedTikTokDirect
 ): Promise<DownloadedTikTokPhotos> {
@@ -722,10 +828,35 @@ async function downloadAllTikTokPhotos(
       const idx = nextIdx++;
       if (idx >= specs.length) break;
       const spec = specs[idx];
+
+      // 1. Prefer animated MP4 Live Photo / banner stream when available
+      if (spec.liveVideoUrl) {
+        try {
+          const { buffer, mimetype } = await downloadLiveVideoBuffer(spec.liveVideoUrl, '');
+          results[idx] = {
+            index: idx + 1,
+            mediaType: 'video',
+            buffer,
+            mimetype,
+            width: spec.width,
+            height: spec.height,
+          };
+          continue;
+        } catch (err: any) {
+          console.warn(
+            `[TikTok] live video #${idx + 1} fallo -> fallback imagen:`,
+            err?.message || err
+          );
+        }
+      }
+
+      // 2. Static JPEG image (or fallback if live MP4 failed)
+      if (!spec.url) continue;
       try {
         const { buffer, mimetype } = await downloadImageBuffer(spec.url, resolved.cookieHeader);
         results[idx] = {
           index: idx + 1,
+          mediaType: 'image',
           buffer,
           mimetype,
           width: spec.width,
@@ -740,11 +871,13 @@ async function downloadAllTikTokPhotos(
   await Promise.all(workers);
   const downloaded = results.filter((x): x is DownloadedTikTokPhotoItem => Boolean(x));
   if (downloaded.length === 0) {
-    throw new Error('No se pudo descargar ninguna imagen de la publicación de TikTok.');
+    throw new Error('No se pudo descargar ningún elemento de la publicación de TikTok.');
   }
 
+  const liveCount = downloaded.filter((x) => x.mediaType === 'video').length;
+  const imageCount = downloaded.length - liveCount;
   console.log(
-    `[TikTok] photos OK engine=${resolved.engine} count=${downloaded.length}/${specs.length}`
+    `[TikTok] slides OK engine=${resolved.engine} count=${downloaded.length}/${specs.length} liveVideos=${liveCount} images=${imageCount}`
   );
 
   return {
@@ -753,8 +886,10 @@ async function downloadAllTikTokPhotos(
       ...resolved.meta,
       postType: 'photos',
       imagesCount: downloaded.length,
+      liveCount,
     },
     images: downloaded,
+    liveCount,
     engine: resolved.engine,
   };
 }
@@ -762,7 +897,7 @@ async function downloadAllTikTokPhotos(
 /**
  * Resolves and downloads any TikTok post:
  * - Video posts -> native WhatsApp MP4 H.264/AAC (no watermark)
- * - Photo Mode posts (fotos animadas, banners, álbumes) -> all high-res images for WhatsApp carousel cards
+ * - Photo Mode posts (fotos, fotos animadas Live Photo, banners en movimiento) -> images/MP4s for WhatsApp carousel cards
  */
 export async function downloadTikTokMedia(
   rawInput: string
@@ -771,10 +906,12 @@ export async function downloadTikTokMedia(
   let lastError = 'No se pudo obtener la publicación de TikTok.';
 
   // 1. Try direct TikTok rehydration first (automatically rewrites /photo/ -> /video/)
+  //    and enrich Photo Mode posts with tikwm live_images for animated/banner MP4 streams.
   try {
     const resolved = await resolveTikTokPageDirect(url);
     if (resolved.images.length > 0) {
-      return await downloadAllTikTokPhotos(resolved);
+      const enriched = await enrichPhotoPostWithLiveImages(url, resolved);
+      return await downloadAllTikTokPhotos(enriched);
     }
     return await downloadTikTokVideo(url);
   } catch (err: any) {
@@ -782,7 +919,7 @@ export async function downloadTikTokMedia(
     console.warn('[TikTok] media direct fallo:', lastError);
   }
 
-  // 2. Fallback to tikwm (handles both photo posts & videos)
+  // 2. Fallback to tikwm (handles photo posts, live_images & videos)
   try {
     const resolved = await resolveTikTokViaTikWm(url);
     if (resolved.images.length > 0) {
