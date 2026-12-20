@@ -41,6 +41,7 @@ export interface InstagramMeta {
   itemsCount: number;
   durationSeconds: number;
   hasBackgroundAudio?: boolean;
+  silentVideosNotice?: boolean;
 }
 
 export interface DownloadedInstagramMediaItem {
@@ -58,7 +59,7 @@ export interface DownloadedInstagramPost {
   kind: 'media';
   meta: InstagramMeta;
   items: DownloadedInstagramMediaItem[];
-  engine: 'ig-api' | 'ig-embed' | 'ig-embed-dom' | 'yt-dlp';
+  engine: 'ig-api' | 'ig-polaris' | 'ig-embed' | 'ig-embed-dom' | 'yt-dlp';
 }
 
 export interface DownloadedInstagramVoice {
@@ -69,7 +70,7 @@ export interface DownloadedInstagramVoice {
   ptt: true;
   seconds: number;
   waveform?: Uint8Array;
-  engine: 'ig-api' | 'ig-embed' | 'ig-embed-dom' | 'yt-dlp';
+  engine: 'ig-api' | 'ig-polaris' | 'ig-embed' | 'ig-embed-dom' | 'yt-dlp';
 }
 
 interface ResolvedIGMediaSpec {
@@ -78,19 +79,21 @@ interface ResolvedIGMediaSpec {
   width: number;
   height: number;
   durationSeconds: number;
+  hasAudio?: boolean;
 }
 
 interface ResolvedIGPost {
   meta: InstagramMeta;
   items: ResolvedIGMediaSpec[];
   musicUrl?: string;
-  engine: 'ig-api' | 'ig-embed' | 'ig-embed-dom';
+  engine: 'ig-api' | 'ig-polaris' | 'ig-embed' | 'ig-embed-dom';
 }
 
 interface ParsedCookieInfo {
   rawNetscape: string | null;
   header: string | null;
   csrfToken: string | null;
+  source: 'IG_COOKIES_B64' | 'IG_COOKIES' | 'IG_COOKIES_PATH' | 'none';
 }
 
 async function checkBinary(cmd: string, arg: string = '-version'): Promise<boolean> {
@@ -249,7 +252,10 @@ function loadInstagramCookies(): ParsedCookieInfo {
   const rawHdr = process.env.IG_COOKIES?.trim() || '';
   const rawPath = process.env.IG_COOKIES_PATH?.trim() || '';
 
-  const parseText = (raw: string): ParsedCookieInfo => {
+  const parseText = (
+    raw: string,
+    source: ParsedCookieInfo['source']
+  ): ParsedCookieInfo => {
     const decoded = maybeDecodeBase64Cookies(raw) || raw;
     const netscape = parseNetscapeToHeader(decoded);
     const header = (netscape || decoded.replace(/^cookie:\s*/i, '').trim()) || null;
@@ -258,22 +264,23 @@ function loadInstagramCookies(): ParsedCookieInfo {
       header,
       rawNetscape: netscape ? decoded : null,
       csrfToken: csrfMatch ? csrfMatch[1] : null,
+      source: header ? source : 'none',
     };
   };
 
-  if (rawB64) return parseText(rawB64);
-  if (rawHdr) return parseText(rawHdr);
+  if (rawB64) return parseText(rawB64, 'IG_COOKIES_B64');
+  if (rawHdr) return parseText(rawHdr, 'IG_COOKIES');
   if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
     const resolved = path.resolve(process.cwd(), rawPath);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
       try {
-        return parseText(fs.readFileSync(resolved, 'utf8'));
+        return parseText(fs.readFileSync(resolved, 'utf8'), 'IG_COOKIES_PATH');
       } catch {
         // Ignore unreadable file
       }
     }
   }
-  return { header: null, rawNetscape: null, csrfToken: null };
+  return { header: null, rawNetscape: null, csrfToken: null, source: 'none' };
 }
 
 function writeTempIgCookies(jobDir: string, info: ParsedCookieInfo): string | null {
@@ -330,9 +337,116 @@ function pickBestCandidate(list: any[] | undefined): { url: string; width: numbe
   };
 }
 
+function extractDashAudioUrl(manifest: unknown): string | undefined {
+  if (typeof manifest !== 'string' || !manifest.includes('contentType="audio"')) {
+    return undefined;
+  }
+  const setMatch = manifest.match(/<AdaptationSet[^>]*contentType="audio"[\s\S]*?<\/AdaptationSet>/i);
+  if (!setMatch) return undefined;
+  const baseMatch = setMatch[0].match(/<BaseURL>([^<]+)<\/BaseURL>/i);
+  if (!baseMatch?.[1]) return undefined;
+  const url = decodeHtmlEntities(baseMatch[1].trim());
+  return isAllowedIgMediaHost(url) ? url : undefined;
+}
+
+function extractMusicUrlFromRoot(root: any): string | undefined {
+  const candidates = [
+    root?.clips_metadata?.music_info?.music_asset_info?.progressive_download_url,
+    root?.clips_metadata?.music_info?.music_asset_info?.fast_start_progressive_download_url,
+    root?.music_metadata?.music_info?.music_asset_info?.progressive_download_url,
+    root?.music_metadata?.music_info?.music_asset_info?.fast_start_progressive_download_url,
+    root?.clips_metadata?.original_sound_info?.progressive_download_url,
+    root?.music_metadata?.original_sound_info?.progressive_download_url,
+    root?.seo_original_audio?.progressive_download_url,
+    root?.carousel_media_audio?.progressive_download_url,
+    root?.audio_url,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.startsWith('http') && isAllowedIgMediaHost(c)) {
+      return c;
+    }
+  }
+  return undefined;
+}
+
+function parseMediaObjectToPost(
+  root: any,
+  canonicalUrl: string,
+  shortcode: string,
+  engine: 'ig-api' | 'ig-polaris'
+): ResolvedIGPost {
+  // Always inspect per-item media fields (never rely on /p/ vs /reel/ URL shape)
+  const rawChildren: any[] = Array.isArray(root.carousel_media) ? root.carousel_media : [root];
+  const items: ResolvedIGMediaSpec[] = [];
+  let dashAudioFallback: string | undefined;
+
+  for (const child of rawChildren) {
+    const isVideo =
+      child?.media_type === 2 ||
+      (Array.isArray(child?.video_versions) && child.video_versions.length > 0);
+    if (isVideo) {
+      const best = pickBestCandidate(child.video_versions);
+      if (best) {
+        if (!dashAudioFallback && child?.has_audio !== false) {
+          dashAudioFallback = extractDashAudioUrl(child?.video_dash_manifest);
+        }
+        items.push({
+          type: 'video',
+          url: best.url,
+          width: best.width || Number(child.original_width || 0),
+          height: best.height || Number(child.original_height || 0),
+          durationSeconds: Math.max(0, Math.round(Number(child.video_duration || 0))),
+          hasAudio: typeof child?.has_audio === 'boolean' ? child.has_audio : undefined,
+        });
+        continue;
+      }
+    }
+    const bestImg = pickBestCandidate(child?.image_versions2?.candidates);
+    if (bestImg) {
+      items.push({
+        type: 'image',
+        url: bestImg.url,
+        width: bestImg.width || Number(child?.original_width || 0),
+        height: bestImg.height || Number(child?.original_height || 0),
+        durationSeconds: 0,
+      });
+    }
+  }
+
+  if (items.length === 0) {
+    throw new Error('No se encontraron fotos ni videos descargables en Instagram.');
+  }
+
+  const musicUrl = extractMusicUrlFromRoot(root) || dashAudioFallback;
+  const photosCount = items.filter((x) => x.type === 'image').length;
+  const videosCount = items.length - photosCount;
+  const author = root.user?.username ? `@${root.user.username}` : 'Instagram';
+  const durationSeconds = items.reduce((m, it) => Math.max(m, it.durationSeconds), 0);
+  const allVideosMarkedSilent =
+    videosCount > 0 && items.filter((x) => x.type === 'video').every((x) => x.hasAudio === false);
+
+  return {
+    meta: {
+      url: canonicalUrl,
+      shortcode,
+      title: buildIgTitle(root.caption?.text, photosCount, videosCount),
+      author,
+      photosCount,
+      videosCount,
+      itemsCount: items.length,
+      durationSeconds,
+      hasBackgroundAudio: Boolean(musicUrl),
+      silentVideosNotice: allVideosMarkedSilent && !musicUrl ? true : undefined,
+    },
+    items,
+    musicUrl,
+    engine,
+  };
+}
+
 /**
  * Tier 1: Authenticated Instagram API (only attempted when IG_COOKIES_* is configured).
- * Unlocks restricted/age-gated reels, full carousels, and background audio URLs on photo posts.
+ * Unlocks restricted/age-gated reels, full carousels, and background audio URLs on feed/carousel posts.
  */
 async function resolveViaAuthenticatedApi(
   canonicalUrl: string,
@@ -364,73 +478,67 @@ async function resolveViaAuthenticatedApi(
     throw new Error('Instagram API no devolvió la publicación.');
   }
 
-  // Always inspect per-item media fields (never rely on /p/ vs /reel/ URL shape)
-  const rawChildren: any[] = Array.isArray(root.carousel_media) ? root.carousel_media : [root];
-  const items: ResolvedIGMediaSpec[] = [];
-  for (const child of rawChildren) {
-    const isVideo =
-      child?.media_type === 2 ||
-      (Array.isArray(child?.video_versions) && child.video_versions.length > 0);
-    if (isVideo) {
-      const best = pickBestCandidate(child.video_versions);
-      if (best) {
-        items.push({
-          type: 'video',
-          url: best.url,
-          width: best.width || Number(child.original_width || 0),
-          height: best.height || Number(child.original_height || 0),
-          durationSeconds: Math.max(0, Math.round(Number(child.video_duration || 0))),
-        });
-        continue;
+  return parseMediaObjectToPost(root, canonicalUrl, shortcode, 'ig-api');
+}
+
+function findPolarisMediaObject(node: any): any | null {
+  if (!node || typeof node !== 'object') return null;
+  if (node.xig_polaris_media?.if_not_gated_logged_out) {
+    return node.xig_polaris_media.if_not_gated_logged_out;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findPolarisMediaObject(item);
+      if (found) return found;
+    }
+    return null;
+  }
+  for (const val of Object.values(node)) {
+    if (val && typeof val === 'object') {
+      const found = findPolarisMediaObject(val);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Tier 2: Public Instagram main page SSR (`xig_polaris_media.if_not_gated_logged_out`).
+ * Works without cookies and resolves even reels that return EmbedBrokenMedia on /embed/captioned/.
+ */
+async function resolveViaPublicPolarisPage(
+  canonicalUrl: string,
+  shortcode: string
+): Promise<ResolvedIGPost> {
+  const res = await fetch(`https://www.instagram.com/p/${shortcode}/`, {
+    headers: { 'User-Agent': EMBED_BOT_UA, Accept: 'text/html' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Instagram SSR respondió HTTP ${res.status}`);
+  }
+  const html = await res.text();
+  if (!html.includes('xig_polaris_media')) {
+    throw new Error('Instagram no incluyó datos públicos Polaris en el HTML.');
+  }
+
+  const scriptRe = /<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRe.exec(html)) !== null) {
+    const raw = match[1];
+    if (!raw.includes('xig_polaris_media')) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      const root = findPolarisMediaObject(parsed);
+      if (root) {
+        return parseMediaObjectToPost(root, canonicalUrl, shortcode, 'ig-polaris');
       }
-    }
-    const bestImg = pickBestCandidate(child?.image_versions2?.candidates);
-    if (bestImg) {
-      items.push({
-        type: 'image',
-        url: bestImg.url,
-        width: bestImg.width || Number(child?.original_width || 0),
-        height: bestImg.height || Number(child?.original_height || 0),
-        durationSeconds: 0,
-      });
+    } catch {
+      // Try next script block
     }
   }
 
-  if (items.length === 0) {
-    throw new Error('No se encontraron fotos ni videos descargables en Instagram.');
-  }
-
-  const musicUrlCandidate =
-    root.clips_metadata?.music_info?.music_asset_info?.progressive_download_url ||
-    root.music_metadata?.music_info?.music_asset_info?.progressive_download_url ||
-    root.clips_metadata?.original_sound_info?.progressive_download_url ||
-    undefined;
-  const musicUrl =
-    typeof musicUrlCandidate === 'string' && isAllowedIgMediaHost(musicUrlCandidate)
-      ? musicUrlCandidate
-      : undefined;
-
-  const photosCount = items.filter((x) => x.type === 'image').length;
-  const videosCount = items.length - photosCount;
-  const author = root.user?.username ? `@${root.user.username}` : 'Instagram';
-  const durationSeconds = items.reduce((m, it) => Math.max(m, it.durationSeconds), 0);
-
-  return {
-    meta: {
-      url: canonicalUrl,
-      shortcode,
-      title: buildIgTitle(root.caption?.text, photosCount, videosCount),
-      author,
-      photosCount,
-      videosCount,
-      itemsCount: items.length,
-      durationSeconds,
-      hasBackgroundAudio: Boolean(musicUrl),
-    },
-    items,
-    musicUrl,
-    engine: 'ig-api',
-  };
+  throw new Error('No se encontró xig_polaris_media desbloqueado en la página pública.');
 }
 
 async function fetchOembedInfo(canonicalUrl: string): Promise<{ title?: string; author?: string }> {
@@ -593,8 +701,17 @@ async function resolveInstagramPost(rawInput: string): Promise<ResolvedIGPost> {
     try {
       return await resolveViaAuthenticatedApi(url, shortcode, cookies);
     } catch (apiErr: any) {
-      console.warn('[Instagram] API autenticada fallo -> embed público:', apiErr?.message || apiErr);
+      console.warn(
+        `[Instagram] API autenticada (${cookies.source}) fallo -> Polaris público:`,
+        apiErr?.message || apiErr
+      );
     }
+  }
+
+  try {
+    return await resolveViaPublicPolarisPage(url, shortcode);
+  } catch (polarisErr: any) {
+    console.warn('[Instagram] Polaris público fallo -> embed público:', polarisErr?.message || polarisErr);
   }
 
   return resolveViaPublicEmbed(url, shortcode);
@@ -789,8 +906,25 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
     const specs = resolved.items.slice(0, 20);
     const results: Array<DownloadedInstagramMediaItem | null> = new Array(specs.length).fill(null);
 
+    // Pre-download shared background music once when authenticated API provides it
+    // and at least one video clip in the post lacks embedded audio.
+    let sharedMusicBuffer: Buffer | null = null;
+    const needsMusicMux =
+      hasFfmpeg &&
+      Boolean(resolved.musicUrl) &&
+      specs.some((s) => s.type === 'video' && s.hasAudio === false);
+    if (needsMusicMux && resolved.musicUrl) {
+      try {
+        const musicDl = await downloadIgBuffer(resolved.musicUrl, 'audio', 12 * 1024 * 1024);
+        sharedMusicBuffer = musicDl.buffer;
+      } catch (err: any) {
+        console.warn('[Instagram] no se pudo descargar audio de fondo para mux:', err?.message || err);
+      }
+    }
+
     const concurrency = 4;
     let nextIdx = 0;
+    let silentVideosCount = 0;
     const workers = Array.from({ length: Math.min(concurrency, specs.length) }, async () => {
       while (true) {
         const idx = nextIdx++;
@@ -798,33 +932,81 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
         const spec = specs[idx];
         try {
           const downloaded = await downloadIgBuffer(spec.url, spec.type, maxItemBytes);
+          let videoBuffer = downloaded.buffer;
           let jpegThumbnail: Buffer | undefined;
           let width = spec.width;
           let height = spec.height;
           let seconds = spec.durationSeconds;
 
-          if (isSingle && spec.type === 'video' && hasFfmpeg) {
+          if (spec.type === 'video' && hasFfmpeg && (isSingle || (sharedMusicBuffer && spec.hasAudio === false))) {
             const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-igv-'));
             try {
               const tmpMp4 = path.join(jobDir, 'v.mp4');
-              fs.writeFileSync(tmpMp4, downloaded.buffer);
-              const [probe, thumb] = await Promise.all([
-                hasFfprobe ? probeMediaInfo(tmpMp4) : Promise.resolve(null),
-                extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg')),
-              ]);
+              fs.writeFileSync(tmpMp4, videoBuffer);
+              const probe = hasFfprobe ? await probeMediaInfo(tmpMp4) : null;
               if (probe?.width) width = probe.width;
               if (probe?.height) height = probe.height;
               if (probe?.durationSeconds) seconds = probe.durationSeconds;
-              jpegThumbnail = thumb;
+
+              if (sharedMusicBuffer && (!probe || !probe.hasAudio)) {
+                const tmpAud = path.join(jobDir, 'a.m4a');
+                const outMp4 = path.join(jobDir, 'mux.mp4');
+                fs.writeFileSync(tmpAud, sharedMusicBuffer);
+                try {
+                  await execFileAsync(
+                    'ffmpeg',
+                    [
+                      '-y',
+                      '-i',
+                      tmpMp4,
+                      '-stream_loop',
+                      '-1',
+                      '-i',
+                      tmpAud,
+                      '-map',
+                      '0:v:0',
+                      '-map',
+                      '1:a:0',
+                      '-c:v',
+                      'copy',
+                      '-c:a',
+                      'aac',
+                      '-b:a',
+                      '128k',
+                      '-shortest',
+                      '-movflags',
+                      '+faststart',
+                      outMp4,
+                    ],
+                    { timeout: 25_000 }
+                  );
+                  if (fs.existsSync(outMp4)) {
+                    const muxed = fs.readFileSync(outMp4);
+                    if (muxed.length > 0 && muxed.length <= maxItemBytes) {
+                      videoBuffer = muxed;
+                    }
+                  }
+                } catch (muxErr: any) {
+                  console.warn(`[Instagram] mux audio item #${idx + 1} fallo:`, muxErr?.message || muxErr);
+                }
+              } else if (probe && !probe.hasAudio) {
+                silentVideosCount++;
+              }
+
+              if (isSingle) {
+                jpegThumbnail = await extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg'));
+              }
             } finally {
               fs.rmSync(jobDir, { recursive: true, force: true });
             }
+          } else if (spec.type === 'video' && spec.hasAudio === false) {
+            silentVideosCount++;
           }
 
           results[idx] = {
             index: idx + 1,
             mediaType: spec.type,
-            buffer: downloaded.buffer,
+            buffer: videoBuffer,
             mimetype: downloaded.mimetype,
             width,
             height,
@@ -845,8 +1027,13 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
 
     const videosCount = items.filter((x) => x.mediaType === 'video').length;
     const photosCount = items.length - videosCount;
+    const cookieState = loadInstagramCookies().source;
+    const silentNotice =
+      videosCount > 0 && !sharedMusicBuffer && (resolved.meta.silentVideosNotice || silentVideosCount === videosCount);
     console.log(
-      `[Instagram] media OK engine=${resolved.engine} count=${items.length}/${specs.length} videos=${videosCount} photos=${photosCount}`
+      `[Instagram] media OK engine=${resolved.engine} cookies=${cookieState} count=${items.length}/${specs.length} videos=${videosCount} photos=${photosCount}` +
+        (sharedMusicBuffer ? ' muxedMusic=true' : '') +
+        (silentNotice ? ' silentWithoutSession=true' : '')
     );
 
     return {
@@ -856,6 +1043,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
         photosCount,
         videosCount,
         itemsCount: items.length,
+        silentVideosNotice: silentNotice || undefined,
       },
       items,
       engine: resolved.engine,
@@ -941,16 +1129,24 @@ export async function downloadInstagramVoiceNote(rawInput: string): Promise<Down
       itemsCount: 0,
       durationSeconds: 0,
     };
-    let engine: 'ig-api' | 'ig-embed' | 'ig-embed-dom' | 'yt-dlp' = 'ig-embed';
+    let engine: 'ig-api' | 'ig-polaris' | 'ig-embed' | 'ig-embed-dom' | 'yt-dlp' = 'ig-polaris';
     let lastError = 'No se pudo obtener una pista de audio en esta publicación de Instagram.';
+    let isCarousel = false;
 
     try {
       const resolved = await resolveInstagramPost(target.url);
       meta = resolved.meta;
       engine = resolved.engine;
-      const firstVideo = resolved.items.find((x) => x.type === 'video');
+      isCarousel = resolved.items.length > 1;
+      const firstVideo = resolved.items.find((x) => x.type === 'video' && x.hasAudio !== false);
+      const anyVideo = resolved.items.find((x) => x.type === 'video');
       const sourceUrl = resolved.musicUrl || firstVideo?.url;
       if (!sourceUrl) {
+        if (anyVideo) {
+          throw new Error(
+            'Los videos de este carrusel no traen audio incrustado en la vista pública (si la publicación usa música de fondo de Instagram, configura IG_COOKIES_B64 para extraerla).'
+          );
+        }
         throw new Error(
           'Instagram no expone el audio de fondo de publicaciones de fotos sin sesión. Configura IG_COOKIES_B64 para extraerlo, o envía un reel/video.'
         );
@@ -989,7 +1185,11 @@ export async function downloadInstagramVoiceNote(rawInput: string): Promise<Down
     if (hasFfprobe) {
       const srcProbe = await probeMediaInfo(sourcePath);
       if (!srcProbe.hasAudio) {
-        throw new Error('Este video de Instagram no contiene pista de audio.');
+        throw new Error(
+          isCarousel
+            ? 'Los videos de este carrusel no traen audio incrustado en la vista pública (si la publicación usa música de fondo de Instagram, configura IG_COOKIES_B64 para extraerla).'
+            : 'Este video de Instagram no contiene pista de audio.'
+        );
       }
     }
 
