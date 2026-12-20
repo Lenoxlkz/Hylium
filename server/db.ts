@@ -362,8 +362,16 @@ class LocalSqliteStore {
         trigger: 'sp',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Descarga canciones de Spotify o escanea álbumes para elegir por número (máx. 10 por tanda, alias: spotify, spdl, spalbum).',
-        response: 'Uso: {prefijo}sp <enlace track o album de Spotify> | {prefijo}sp <1, 3, 5> | {prefijo}sp lista | {prefijo}sp cancelar',
+        description: 'Descarga o busca canciones y álbumes de Spotify (con detector SP_COOKIES_B64 y respaldo público/YouTube; máx. 10 por tanda).',
+        response: 'Uso: {prefijo}sp <enlace, canción o album nombre> | {prefijo}sp <1, 3, 5> | {prefijo}sp lista | {prefijo}sp estado | {prefijo}sp cancelar',
+      },
+      {
+        id: 'sys-pin',
+        trigger: 'pin',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Descarga fotos, videos y carruseles de Pinterest o busca pines por texto en carrusel (alias: pinterest, pindl, pinsearch, pinbuscar).',
+        response: 'Uso: {prefijo}pin <enlace de Pinterest o búsqueda>',
       },
       {
         id: 'sys-permisos',

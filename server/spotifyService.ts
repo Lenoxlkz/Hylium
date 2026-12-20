@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import {
   searchYouTube,
   downloadYouTubeVoiceNote,
@@ -6,7 +7,7 @@ import {
 } from './youtubeService.js';
 
 const ALLOWED_SPOTIFY_HOSTS = new Set(['open.spotify.com']);
-const ALLOWED_SPOTIFY_COVER_SUFFIXES = ['scdn.co', 'spotifycdn.com'];
+const ALLOWED_SPOTIFY_COVER_SUFFIXES = ['scdn.co', 'spotifycdn.com', 'dzcdn.net'];
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -49,6 +50,179 @@ export interface DownloadedSpotifyTrack {
   track: SpotifyTrackItem;
   matchedYouTube: YouTubeSearchItem;
   voice: DownloadedVoiceMedia;
+}
+
+export interface SpotifyCookieStatus {
+  configured: boolean;
+  source: 'SP_COOKIES_B64' | 'SP_COOKIES' | 'SP_COOKIES_PATH' | 'none';
+  hasSpDc: boolean;
+  directAudioSupported: false;
+  note: string;
+}
+
+export interface SpotifySearchResult {
+  query: string;
+  tracks: SpotifyTrackItem[];
+  source: 'spotify-api' | 'catalog-fallback';
+  usedCookies: boolean;
+  cookieStatus: SpotifyCookieStatus;
+}
+
+interface SpotifyAccessTokenCache {
+  token: string;
+  expiresAtMs: number;
+  cookieFingerprint: string;
+}
+
+let cachedSpotifyToken: SpotifyAccessTokenCache | null = null;
+
+function parseSpotifyCookieHeader(raw: string): { header: string | null; hasSpDc: boolean } {
+  const text = raw.trim();
+  if (!text) return { header: null, hasSpDc: false };
+
+  if (!text.includes('\t') && text.includes('=')) {
+    const cleaned = text.replace(/^cookie:\s*/i, '').trim();
+    const hasSpDc = /(?:^|;\s*)sp_dc=[^;\s]+/i.test(cleaned);
+    return { header: cleaned, hasSpDc };
+  }
+
+  const pairs: string[] = [];
+  let hasSpDc = false;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || (trimmed.startsWith('#') && !trimmed.startsWith('#HttpOnly_'))) continue;
+    const clean = trimmed.replace(/^#HttpOnly_/, '');
+    const cols = clean.split('\t');
+    if (cols.length < 7) continue;
+    const domain = cols[0].toLowerCase();
+    if (!domain.includes('spotify')) continue;
+    const name = cols[5]?.trim();
+    const val = cols[6]?.trim();
+    if (!name || !val) continue;
+    if (name === 'sp_dc') hasSpDc = true;
+    pairs.push(`${name}=${val}`);
+  }
+  return {
+    header: pairs.length > 0 ? pairs.join('; ') : null,
+    hasSpDc,
+  };
+}
+
+function readRawSpotifyCookies(): {
+  header: string | null;
+  source: SpotifyCookieStatus['source'];
+  hasSpDc: boolean;
+} {
+  const b64 = process.env.SP_COOKIES_B64?.trim() || '';
+  if (b64) {
+    let decoded = b64;
+    try {
+      const candidate = Buffer.from(b64, 'base64').toString('utf8');
+      if (candidate.includes('spotify') || candidate.includes('sp_dc') || candidate.includes('=')) {
+        decoded = candidate;
+      }
+    } catch {
+      // Fallback to raw text parse
+    }
+    const parsed = parseSpotifyCookieHeader(decoded);
+    return { header: parsed.header, source: 'SP_COOKIES_B64', hasSpDc: parsed.hasSpDc };
+  }
+
+  const raw = process.env.SP_COOKIES?.trim() || '';
+  if (raw) {
+    const parsed = parseSpotifyCookieHeader(raw);
+    return { header: parsed.header, source: 'SP_COOKIES', hasSpDc: parsed.hasSpDc };
+  }
+
+  const cookiePath = process.env.SP_COOKIES_PATH?.trim() || '';
+  if (cookiePath && fs.existsSync(cookiePath)) {
+    try {
+      const content = fs.readFileSync(cookiePath, 'utf8');
+      const parsed = parseSpotifyCookieHeader(content);
+      return { header: parsed.header, source: 'SP_COOKIES_PATH', hasSpDc: parsed.hasSpDc };
+    } catch {
+      return { header: null, source: 'none', hasSpDc: false };
+    }
+  }
+
+  return { header: null, source: 'none', hasSpDc: false };
+}
+
+export function getSpotifyCookieStatus(): SpotifyCookieStatus {
+  const raw = readRawSpotifyCookies();
+  const configured = Boolean(raw.header);
+  return {
+    configured,
+    source: configured ? raw.source : 'none',
+    hasSpDc: raw.hasSpDc,
+    directAudioSupported: false,
+    note: configured
+      ? raw.hasSpDc
+        ? 'Cookies de Spotify detectadas (sp_dc). Se usan para búsqueda y metadatos oficiales; el audio sigue descargándose vía YouTube/YouTube Music porque Spotify cifra sus streams con Widevine DRM.'
+        : 'Variable de cookies de Spotify detectada, pero falta sp_dc. Se usará el respaldo público.'
+      : 'Sin cookies de Spotify. Usando metadatos públicos + búsqueda de respaldo y audio vía YouTube/YouTube Music.',
+  };
+}
+
+export function isSpotifyUrl(input: string): boolean {
+  const match = input.trim().match(/https?:\/\/[^\s]+/i);
+  if (!match) return false;
+  try {
+    const parsed = new URL(match[0]);
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      ALLOWED_SPOTIFY_HOSTS.has(parsed.hostname.toLowerCase()) &&
+      /^\/(?:intl-[a-z]{2}(?:-[a-z]{2})?\/)?(track|album)\/[A-Za-z0-9]{15,30}/i.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function getSpotifySessionToken(): Promise<string | null> {
+  const raw = readRawSpotifyCookies();
+  if (!raw.header || !raw.hasSpDc) return null;
+
+  const fingerprint = `${raw.source}:${raw.header.length}`;
+  if (
+    cachedSpotifyToken &&
+    cachedSpotifyToken.cookieFingerprint === fingerprint &&
+    cachedSpotifyToken.expiresAtMs > Date.now() + 30_000
+  ) {
+    return cachedSpotifyToken.token;
+  }
+
+  try {
+    const res = await fetch(
+      'https://open.spotify.com/get_access_token?reason=transport&productType=web_player',
+      {
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'application/json',
+          Cookie: raw.header,
+          Referer: 'https://open.spotify.com/',
+        },
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    if (!res.ok) {
+      console.warn(`[Spotify] token de sesión no disponible (HTTP ${res.status}, cookies=${raw.source}); usando respaldo público.`);
+      return null;
+    }
+    const json: any = await res.json();
+    if (!json?.accessToken || json?.isAnonymous === true) {
+      return null;
+    }
+    cachedSpotifyToken = {
+      token: String(json.accessToken),
+      expiresAtMs: Number(json.accessTokenExpirationTimestampMs || Date.now() + 20 * 60_000),
+      cookieFingerprint: fingerprint,
+    };
+    return cachedSpotifyToken.token;
+  } catch (err: any) {
+    console.warn(`[Spotify] fallo al validar cookies (${raw.source}): ${err?.message || err}`);
+    return null;
+  }
 }
 
 function cleanText(raw: unknown): string {
@@ -241,6 +415,242 @@ export async function resolveSpotifyMeta(rawInput: string): Promise<SpotifyMeta>
   };
 }
 
+function pickSpotifyApiImage(images: any): string | undefined {
+  if (!Array.isArray(images) || images.length === 0) return undefined;
+  const sorted = [...images]
+    .filter((i) => typeof i?.url === 'string' && isAllowedCoverUrl(i.url))
+    .sort((a, b) => Number(b.width || 0) - Number(a.width || 0));
+  return sorted[0]?.url;
+}
+
+export async function searchSpotifyTracks(
+  rawQuery: string,
+  limit: number = 8
+): Promise<SpotifySearchResult> {
+  const query = cleanText(rawQuery);
+  if (!query) {
+    throw new Error('Debes escribir el nombre de una canción o artista para buscar.');
+  }
+  const safeLimit = Math.max(1, Math.min(10, limit));
+  const cookieStatus = getSpotifyCookieStatus();
+
+  // 1. Authenticated Spotify Web API when SP_COOKIES_B64 yields a valid session token
+  const token = await getSpotifySessionToken();
+  if (token) {
+    try {
+      const apiUrl =
+        `https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=track&limit=${safeLimit}`;
+      const res = await fetch(apiUrl, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+          'User-Agent': BROWSER_UA,
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        const json: any = await res.json();
+        const items: any[] = Array.isArray(json?.tracks?.items) ? json.tracks.items : [];
+        const tracks: SpotifyTrackItem[] = [];
+        for (const item of items) {
+          const title = cleanText(item?.name);
+          if (!title) continue;
+          const artists = Array.isArray(item?.artists)
+            ? item.artists.map((a: any) => cleanText(a?.name)).filter(Boolean).join(', ')
+            : 'Artista desconocido';
+          const coverUrl = pickSpotifyApiImage(item?.album?.images);
+          const id = String(item?.id || `sp-${tracks.length + 1}`);
+          tracks.push({
+            index: tracks.length + 1,
+            id,
+            url: item?.external_urls?.spotify || `https://open.spotify.com/track/${id}`,
+            title,
+            artists,
+            durationSeconds: Math.max(0, Math.round(Number(item?.duration_ms || 0) / 1000)),
+            ...(coverUrl ? { coverUrl } : {}),
+          });
+        }
+
+        if (tracks.length > 0) {
+          console.log(`[Spotify] search OK source=spotify-api cookies=${cookieStatus.source} query="${query}" count=${tracks.length}`);
+          return {
+            query,
+            tracks,
+            source: 'spotify-api',
+            usedCookies: true,
+            cookieStatus,
+          };
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[Spotify] search API autenticada falló, usando respaldo público: ${err?.message || err}`);
+    }
+  }
+
+  // 2. Zero-cookie catalog fallback (Deezer public API -> matched with YouTube Music on download)
+  const dzUrl = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=${safeLimit}`;
+  const dzRes = await fetch(dzUrl, {
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!dzRes.ok) {
+    throw new Error(`La búsqueda de música no respondió (HTTP ${dzRes.status}).`);
+  }
+  const dzJson: any = await dzRes.json();
+  const dzItems: any[] = Array.isArray(dzJson?.data) ? dzJson.data : [];
+  const tracks: SpotifyTrackItem[] = [];
+  for (const item of dzItems) {
+    const title = cleanText(item?.title);
+    if (!title) continue;
+    const coverCandidate = item?.album?.cover_big || item?.album?.cover_medium;
+    const coverUrl = isAllowedCoverUrl(coverCandidate) ? coverCandidate : undefined;
+    tracks.push({
+      index: tracks.length + 1,
+      id: String(item?.id || `dz-${tracks.length + 1}`),
+      url: typeof item?.link === 'string' ? item.link : 'https://open.spotify.com/',
+      title,
+      artists: cleanText(item?.artist?.name) || 'Artista desconocido',
+      durationSeconds: Math.max(0, Math.round(Number(item?.duration || 0))),
+      ...(coverUrl ? { coverUrl } : {}),
+    });
+  }
+
+  if (tracks.length === 0) {
+    throw new Error(`No encontré canciones para "${query}".`);
+  }
+
+  console.log(`[Spotify] search OK source=catalog-fallback cookies=${cookieStatus.source} query="${query}" count=${tracks.length}`);
+  return {
+    query,
+    tracks,
+    source: 'catalog-fallback',
+    usedCookies: false,
+    cookieStatus,
+  };
+}
+
+export async function searchAndResolveSpotifyAlbum(rawQuery: string): Promise<{
+  album: SpotifyAlbumMeta;
+  source: 'spotify-api' | 'catalog-fallback';
+  usedCookies: boolean;
+}> {
+  const query = cleanText(rawQuery);
+  if (!query) {
+    throw new Error('Debes escribir el nombre del álbum para buscar.');
+  }
+
+  // 1. Authenticated Spotify API when cookies yield a valid token
+  const token = await getSpotifySessionToken();
+  if (token) {
+    try {
+      const searchUrl = `https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=album&limit=1`;
+      const sRes = await fetch(searchUrl, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'User-Agent': BROWSER_UA },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (sRes.ok) {
+        const sJson: any = await sRes.json();
+        const found = sJson?.albums?.items?.[0];
+        if (found?.id) {
+          const albumMeta = await resolveSpotifyMeta(`https://open.spotify.com/album/${found.id}`);
+          if (albumMeta.kind === 'album') {
+            return { album: albumMeta, source: 'spotify-api', usedCookies: true };
+          }
+        }
+      }
+    } catch {
+      // Fall through to catalog fallback
+    }
+  }
+
+  // 2. Zero-cookie catalog fallback (Deezer album search + tracklist)
+  const sUrl = `https://api.deezer.com/search/album?q=${encodeURIComponent(query)}&limit=1`;
+  const sRes = await fetch(sUrl, {
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!sRes.ok) {
+    throw new Error(`No pude buscar el álbum "${query}" (HTTP ${sRes.status}).`);
+  }
+  const sJson: any = await sRes.json();
+  const found = sJson?.data?.[0];
+  if (!found?.id) {
+    throw new Error(`No encontré ningún álbum llamado "${query}".`);
+  }
+
+  const trRes = await fetch(`https://api.deezer.com/album/${found.id}/tracks?limit=100`, {
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!trRes.ok) {
+    throw new Error(`No pude leer las canciones del álbum "${found.title}".`);
+  }
+  const trJson: any = await trRes.json();
+  const rawTracks: any[] = Array.isArray(trJson?.data) ? trJson.data : [];
+  const coverCandidate = found.cover_big || found.cover_medium;
+  const coverUrl = isAllowedCoverUrl(coverCandidate) ? coverCandidate : undefined;
+
+  const tracks: SpotifyTrackItem[] = [];
+  for (const item of rawTracks) {
+    const title = cleanText(item?.title);
+    if (!title) continue;
+    tracks.push({
+      index: tracks.length + 1,
+      id: String(item?.id || `dz-${tracks.length + 1}`),
+      url: typeof item?.link === 'string' ? item.link : String(found.link || 'https://open.spotify.com/'),
+      title,
+      artists: cleanText(item?.artist?.name || found?.artist?.name) || 'Artista desconocido',
+      durationSeconds: Math.max(0, Math.round(Number(item?.duration || 0))),
+      ...(coverUrl ? { coverUrl } : {}),
+    });
+  }
+  if (tracks.length === 0) {
+    throw new Error(`El álbum "${found.title}" no tiene canciones listadas.`);
+  }
+
+  return {
+    album: {
+      kind: 'album',
+      id: String(found.id),
+      url: typeof found.link === 'string' ? found.link : 'https://open.spotify.com/',
+      title: cleanText(found.title) || query,
+      artists: cleanText(found.artist?.name) || 'Varios artistas',
+      ...(coverUrl ? { coverUrl } : {}),
+      totalTracks: tracks.length,
+      tracks,
+    },
+    source: 'catalog-fallback',
+    usedCookies: false,
+  };
+}
+
+export function formatSpotifySearchList(
+  query: string,
+  tracks: SpotifyTrackItem[],
+  prefix: string,
+  source: 'spotify-api' | 'catalog-fallback'
+): string {
+  const sourceLabel =
+    source === 'spotify-api'
+      ? 'Catálogo Spotify (con cookies)'
+      : 'Catálogo público de respaldo (sin cookies de Spotify)';
+  const header =
+    `🔎 *Resultados para:* ${query}\n` +
+    `📡 ${sourceLabel}\n\n`;
+  const lines = tracks.map(
+    (t) =>
+      `${t.index}. ${t.title} — ${t.artists}` +
+      (t.durationSeconds > 0 ? ` (${formatSpotifyDuration(t.durationSeconds)})` : '')
+  );
+  const footer =
+    `\n\nResponde con los números separados por comas (máx. ${SPOTIFY_MAX_ALBUM_BATCH}):\n` +
+    `• Ejemplo: *1*  o  *1, 3*  o  *${prefix}sp 1, 3*\n` +
+    `• Buscar un álbum: *${prefix}sp album <nombre>*\n` +
+    `• Ver lista de nuevo: *${prefix}sp lista*\n` +
+    `• Cancelar selección: *${prefix}sp cancelar*`;
+  return header + lines.join('\n') + footer;
+}
+
 export async function downloadSpotifyCover(coverUrl: string | undefined): Promise<Buffer | undefined> {
   if (!isAllowedCoverUrl(coverUrl) || !coverUrl) return undefined;
   try {
@@ -428,10 +838,11 @@ export async function findYouTubeMatchForSpotifyTrack(track: SpotifyTrackItem): 
 }
 
 export async function downloadSpotifyTrackAudio(track: SpotifyTrackItem): Promise<DownloadedSpotifyTrack> {
+  const cookieStatus = getSpotifyCookieStatus();
   const matchedYouTube = await findYouTubeMatchForSpotifyTrack(track);
   const voice = await downloadYouTubeVoiceNote(matchedYouTube.url);
   console.log(
-    `[Spotify] audio OK "${track.title}" - "${track.artists}" -> yt=${matchedYouTube.videoId} (${voice.seconds}s, ${voice.engine})`
+    `[Spotify] audio OK "${track.title}" - "${track.artists}" spCookies=${cookieStatus.source}(sp_dc=${cookieStatus.hasSpDc}) -> yt=${matchedYouTube.videoId} (${voice.seconds}s, ${voice.engine})`
   );
   return { track, matchedYouTube, voice };
 }
