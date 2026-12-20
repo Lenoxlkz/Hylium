@@ -49,8 +49,6 @@ const derivePairingCodeKey: (pairingCode: string, salt: Buffer) => Promise<Buffe
 const aesEncryptCTR: (plaintext: Buffer, key: Buffer, iv: Buffer) => Buffer = baileysNS.aesEncryptCTR;
 const jidEncode: (user: string, server: string) => string = baileysNS.jidEncode;
 const S_WHATSAPP_NET: string = baileysNS.S_WHATSAPP_NET || 's.whatsapp.net';
-const generateWAMessageFromContent: any = baileysNS.generateWAMessageFromContent;
-const prepareWAMessageMedia: any = baileysNS.prepareWAMessageMedia;
 
 export type BotConnectionStatus =
   | 'disconnected'
@@ -1263,133 +1261,106 @@ class BotManager {
       return 'images';
     }
 
-    const canSendCarousel =
-      typeof generateWAMessageFromContent === 'function' &&
-      typeof prepareWAMessageMedia === 'function' &&
-      typeof (sock as any).relayMessage === 'function' &&
-      typeof (sock as any).waUploadToServer === 'function';
-
-    if (canSendCarousel) {
-      try {
-        const MAX_CARDS_PER_CAROUSEL = 10; // WhatsApp hard limit per carouselMessage
-        const chunks: Array<typeof photos.images> = [];
-        for (let i = 0; i < photos.images.length; i += MAX_CARDS_PER_CAROUSEL) {
-          chunks.push(photos.images.slice(i, i + MAX_CARDS_PER_CAROUSEL));
-        }
-
-        const totalParts = chunks.length;
-        for (let partIdx = 0; partIdx < totalParts; partIdx++) {
-          const chunk = chunks[partIdx];
-          // A single-card trailing batch is sent cleanly as a regular image (carousels require >=2 cards)
-          if (chunk.length === 1) {
-            const single = chunk[0];
-            const sent = await sock.sendMessage(
-              remoteJid,
-              {
-                image: single.buffer,
-                mimetype: single.mimetype,
-                caption: `Foto ${single.index}/${total} · *${cleanTitle}*\n${photos.meta.author}`,
-              },
-              { quoted: msg }
-            );
-            this.trackSentMessage(sent);
-            continue;
-          }
-
-          const cards: any[] = [];
-          for (const item of chunk) {
-            const media = await prepareWAMessageMedia(
-              { image: item.buffer, mimetype: item.mimetype },
-              { upload: (sock as any).waUploadToServer }
-            );
-            if (!media?.imageMessage) {
-              throw new Error(`No se pudo subir la imagen #${item.index} para el carrusel.`);
-            }
-            cards.push({
-              header: {
-                title: `Foto ${item.index}/${total}`,
-                hasMediaAttachment: true,
-                imageMessage: media.imageMessage,
-              },
-              body: {
-                text: cleanTitle || photos.meta.author,
-              },
-              nativeFlowMessage: {
-                buttons: [
-                  {
-                    name: 'cta_url',
-                    buttonParamsJson: JSON.stringify({
-                      display_text: 'Ver en TikTok',
-                      url: postUrl,
-                      merchant_url: postUrl,
-                    }),
-                  },
-                ],
-              },
-            });
-          }
-
-          const partLabel =
-            totalParts > 1 ? ` (parte ${partIdx + 1}/${totalParts})` : '';
-          const interactiveContent = {
-            viewOnceMessage: {
-              message: {
-                messageContextInfo: {
-                  deviceListMetadata: {},
-                  deviceListMetadataVersion: 2,
-                },
-                interactiveMessage: {
-                  header: {
-                    hasMediaAttachment: false,
-                  },
-                  body: {
-                    text: `*${cleanTitle}*\n${photos.meta.author} · ${total} fotos${partLabel}`,
-                  },
-                  footer: {
-                    text: 'Desliza horizontalmente para ver más · TikTok',
-                  },
-                  carouselMessage: {
-                    cards,
-                    messageVersion: 1,
-                  },
-                },
-              },
-            },
-          };
-
-          const userJid = (sock as any).user?.id || remoteJid;
-          const waMsg = generateWAMessageFromContent(remoteJid, interactiveContent, {
-            userJid,
-            quoted: msg,
-          });
-          await (sock as any).relayMessage(remoteJid, waMsg.message, {
-            messageId: waMsg.key.id,
-          });
-          this.trackSentMessage(waMsg);
-        }
-        return 'carousel';
-      } catch (carouselErr: any) {
-        console.warn('[TikTok] carousel fallback a imágenes normales:', carouselErr?.message || carouselErr);
-      }
+    const MAX_CARDS_PER_CAROUSEL = 10; // WhatsApp hard limit per carouselMessage
+    const chunks: Array<typeof photos.images> = [];
+    for (let i = 0; i < photos.images.length; i += MAX_CARDS_PER_CAROUSEL) {
+      chunks.push(photos.images.slice(i, i + MAX_CARDS_PER_CAROUSEL));
     }
 
-    // Fallback: send sequentially as standard WhatsApp images so no photo is ever lost
-    for (let i = 0; i < photos.images.length; i++) {
-      const item = photos.images[i];
+    const totalParts = chunks.length;
+    const hscrollCardType =
+      baileysNS.proto?.Message?.InteractiveMessage?.CarouselMessage?.CarouselCardType
+        ?.HSCROLL_CARDS ?? 1;
+    let sentPhotoCount = 0;
+
+    try {
+      for (let partIdx = 0; partIdx < totalParts; partIdx++) {
+        const chunk = chunks[partIdx];
+        // A single-card trailing batch is sent cleanly as a regular image (carousels require >=2 cards)
+        if (chunk.length === 1) {
+          const single = chunk[0];
+          const sent = await sock.sendMessage(
+            remoteJid,
+            {
+              image: single.buffer,
+              mimetype: single.mimetype,
+              caption: `Foto ${single.index}/${total} · *${cleanTitle}*\n${photos.meta.author}`,
+            },
+            { quoted: msg }
+          );
+          this.trackSentMessage(sent);
+          sentPhotoCount += 1;
+          console.log(
+            `[TikTok] carousel trailing image OK part=${partIdx + 1}/${totalParts} photo=${single.index}/${total}`
+          );
+          continue;
+        }
+
+        const partLabel =
+          totalParts > 1 ? ` (parte ${partIdx + 1}/${totalParts})` : '';
+
+        // Native Baileys 7.2.0 interactive.carousel API ensures sendMessage attaches
+        // the mandatory <biz><interactive type="native_flow"> stanza node automatically.
+        const carouselPayload = {
+          interactive: {
+            body: `*${cleanTitle}*\n${photos.meta.author} · ${total} fotos${partLabel}`,
+            footer: 'Desliza horizontalmente para ver más · TikTok',
+            carousel: {
+              cardType: hscrollCardType,
+              messageVersion: 1,
+              cards: chunk.map((item) => ({
+                header: {
+                  title: `Foto ${item.index}/${total}`,
+                  image: item.buffer,
+                },
+                body: cleanTitle || photos.meta.author,
+                buttons: [
+                  {
+                    type: 'cta_url' as const,
+                    text: 'Ver en TikTok',
+                    url: postUrl,
+                    merchantUrl: postUrl,
+                  },
+                ],
+              })),
+            },
+          },
+        } as unknown as Baileys.AnyMessageContent;
+
+        const sent = await sock.sendMessage(remoteJid, carouselPayload, { quoted: msg });
+        this.trackSentMessage(sent);
+        sentPhotoCount += chunk.length;
+        console.log(
+          `[TikTok] carousel OK part=${partIdx + 1}/${totalParts} cards=${chunk.length}`
+        );
+      }
+      return 'carousel';
+    } catch (carouselErr: any) {
+      console.warn(
+        '[TikTok] carousel fallo -> fallback imágenes:',
+        carouselErr?.message || carouselErr
+      );
+    }
+
+    // Fallback: send remaining photos sequentially as standard WhatsApp images without duplicates
+    const remaining = photos.images.slice(sentPhotoCount);
+    for (let i = 0; i < remaining.length; i++) {
+      const item = remaining[i];
       const sent = await sock.sendMessage(
         remoteJid,
         {
           image: item.buffer,
           mimetype: item.mimetype,
           caption:
-            i === 0
+            sentPhotoCount === 0 && i === 0
               ? `*${cleanTitle}*\n${photos.meta.author} · Foto ${item.index}/${total}`
               : `Foto ${item.index}/${total}`,
         },
-        i === 0 ? { quoted: msg } : undefined
+        sentPhotoCount === 0 && i === 0 ? { quoted: msg } : undefined
       );
       this.trackSentMessage(sent);
     }
+    console.log(`[TikTok] fallback imágenes OK count=${remaining.length}`);
     return 'images';
   }
 
