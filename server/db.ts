@@ -326,6 +326,22 @@ class LocalSqliteStore {
         response: 'Uso: {prefijo}xa <enlace de X/Twitter>',
       },
       {
+        id: 'sys-ig',
+        trigger: 'ig',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Descarga fotos, videos, reels y carruseles (fotos/videos) de Instagram en WhatsApp (alias: instagram, insta, reel, igfotos).',
+        response: 'Uso: {prefijo}ig <enlace de Instagram>',
+      },
+      {
+        id: 'sys-iga',
+        trigger: 'iga',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Extrae el audio de Instagram (reels/videos o posts con IG_COOKIES_B64) como Nota de Voz PTT (alias: igaudio, igvoz).',
+        response: 'Uso: {prefijo}iga <enlace de Instagram>',
+      },
+      {
         id: 'sys-permisos',
         trigger: 'permisos',
         category: 'moderacion',

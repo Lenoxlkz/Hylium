@@ -1,0 +1,258 @@
+2026-12-19T21:45:17.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 3a91c70
+2026-12-19T21:45:17.000Z system altare Deployed 3a91c70
+2026-12-19T21:55:39.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 384c9ad
+2026-12-19T21:55:40.000Z system altare Deployed 384c9ad
+2026-12-19T21:56:18.000Z system altare Starting: npm run start:prod
+2026-12-19T21:56:18.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T21:56:18.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T21:56:19.000Z stdout web ◇ injected env (0) from .env // tip: ◈ encrypted .env [www.dotenvx.com]
+2026-12-19T21:56:20.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T21:56:23.000Z system altare Live: 384c9ad
+2026-12-19T22:13:43.000Z system altare Building 384c9ad while the current version keeps running
+2026-12-19T22:13:43.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 384c9ad
+2026-12-19T22:13:56.000Z system altare Switching to 384c9ad
+2026-12-19T22:13:57.000Z system altare Starting: npm run start:prod
+2026-12-19T22:13:57.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T22:13:57.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T22:13:59.000Z stdout web ◇ injected env (0) from .env // tip: ⌘ suppress logs { quiet: true }
+2026-12-19T22:13:59.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T22:14:02.000Z system altare Live: 384c9ad
+2026-12-19T22:52:33.000Z system altare Building 384c9ad while the current version keeps running
+2026-12-19T22:52:33.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 384c9ad
+2026-12-19T22:52:44.000Z system altare Switching to 384c9ad
+2026-12-19T22:52:45.000Z system altare Starting: npm run start:prod
+2026-12-19T22:52:45.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T22:52:45.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T22:52:47.000Z stdout web ◇ injected env (0) from .env // tip: ⌘ enable debugging { debug: true }
+2026-12-19T22:52:47.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T22:52:50.000Z system altare Live: 384c9ad
+2026-12-19T22:54:22.000Z system altare Building e8ee0d4 while the current version keeps running
+2026-12-19T22:54:22.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at e8ee0d4
+2026-12-19T22:54:29.000Z system altare Switching to e8ee0d4
+2026-12-19T22:54:30.000Z system altare Starting: npm run start:prod
+2026-12-19T22:54:31.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T22:54:31.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T22:54:32.000Z stdout web ◇ injected env (0) from .env // tip: ⌘ suppress logs { quiet: true }
+2026-12-19T22:54:33.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T22:54:35.000Z system altare Live: e8ee0d4
+2026-12-19T22:56:17.000Z stderr web [YOUTUBEJS][Parser]: InnertubeError: PlayerErrorCommand not found!
+2026-12-19T22:56:17.000Z stderr web This is a bug, want to help us fix it? Follow the instructions at https://github.com/LuanRT/YouTube.js/blob/main/docs/updating-the-parser.md or report it at https://github.com/LuanRT/YouTube.js/issues!
+2026-12-19T22:56:17.000Z stderr web Introspected and JIT generated this class in the meantime:
+2026-12-19T22:56:17.000Z stderr web class PlayerErrorCommand extends YTNode {
+2026-12-19T22:56:17.000Z stderr web   static type = 'PlayerErrorCommand';
+2026-12-19T22:56:17.000Z stderr web 
+2026-12-19T22:56:17.000Z stderr web   command: {
+2026-12-19T22:56:17.000Z stderr web     click_tracking_params: string,
+2026-12-19T22:56:17.000Z stderr web     auth_required_command: NavigationEndpoint
+2026-12-19T22:56:17.000Z stderr web   };
+2026-12-19T22:56:17.000Z stderr web 
+2026-12-19T22:56:17.000Z stderr web   constructor(data: RawNode) {
+2026-12-19T22:56:17.000Z stderr web     super();
+2026-12-19T22:56:17.000Z stderr web     this.command = {
+2026-12-19T22:56:17.000Z stderr web       click_tracking_params: data.command.clickTrackingParams,
+2026-12-19T22:56:17.000Z stderr web       auth_required_command: new NavigationEndpoint(data.command.authRequiredCommand)
+2026-12-19T22:56:17.000Z stderr web     };
+2026-12-19T22:56:17.000Z stderr web   }
+2026-12-19T22:56:17.000Z stderr web }
+2026-12-19T22:56:17.000Z stderr web 
+2026-12-19T22:56:17.000Z stderr web     at ERROR_HANDLER (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:71:27)
+2026-12-19T22:56:17.000Z stderr web     at createRuntimeClass (file:///home/container/node_modules/youtubei.js/dist/src/parser/generator.js:320:5)
+2026-12-19T22:56:17.000Z stderr web     at generateRuntimeClass (file:///home/container/node_modules/youtubei.js/dist/src/parser/generator.js:371:21)
+2026-12-19T22:56:17.000Z stderr web     at parseItem (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:427:17)
+2026-12-19T22:56:17.000Z stderr web     at Module.parseResponse (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:277:27)
+2026-12-19T22:56:17.000Z stderr web     at new MediaInfo (file:///home/container/node_modules/youtubei.js/dist/src/core/mixins/MediaInfo.js:25:29)
+2026-12-19T22:56:17.000Z stderr web     at new VideoInfo (file:///home/container/node_modules/youtubei.js/dist/src/parser/youtube/VideoInfo.js:46:9)
+2026-12-19T22:56:17.000Z stderr web     at Innertube.getBasicInfo (file:///home/container/node_modules/youtubei.js/dist/src/Innertube.js:102:16)
+2026-12-19T22:56:17.000Z stderr web     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+2026-12-19T22:56:17.000Z stderr web     at async resolveInnertubeCandidates (file:///home/container/dist-server/server.js:1220:20) {
+2026-12-19T22:56:17.000Z stderr web   date: 2026-12-19T22:56:17.953Z,
+2026-12-19T22:56:17.000Z stderr web   version: '18.3.0',
+2026-12-19T22:56:17.000Z stderr web   info: undefined
+2026-12-19T22:56:17.000Z stderr web }
+2026-12-19T23:17:32.000Z system altare Building e8ee0d4 while the current version keeps running
+2026-12-19T23:17:32.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at e8ee0d4
+2026-12-19T23:17:40.000Z system altare Switching to e8ee0d4
+2026-12-19T23:17:42.000Z system altare Starting: npm run start:prod
+2026-12-19T23:17:42.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T23:17:42.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T23:17:43.000Z stdout web ◇ injected env (0) from .env // tip: ⌘ custom filepath { path: '/custom/path/.env' }
+2026-12-19T23:17:44.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T23:17:47.000Z system altare Live: e8ee0d4
+2026-12-19T23:18:47.000Z system altare Building 76e9b32 while the current version keeps running
+2026-12-19T23:18:47.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 76e9b32
+2026-12-19T23:18:54.000Z system altare Switching to 76e9b32
+2026-12-19T23:18:55.000Z system altare Starting: npm run start:prod
+2026-12-19T23:18:55.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T23:18:55.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T23:18:57.000Z stdout web ◇ injected env (0) from .env // tip: ⌘ enable debugging { debug: true }
+2026-12-19T23:18:57.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T23:19:00.000Z system altare Live: 76e9b32
+2026-12-19T23:20:18.000Z system altare Building 76e9b32 while the current version keeps running
+2026-12-19T23:20:18.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 76e9b32
+2026-12-19T23:20:25.000Z system altare Switching to 76e9b32
+2026-12-19T23:20:26.000Z system altare Starting: npm run start:prod
+2026-12-19T23:20:26.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T23:20:26.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T23:20:28.000Z stdout web ◇ injected env (0) from .env // tip: ◈ encrypted .env [www.dotenvx.com]
+2026-12-19T23:20:29.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T23:20:31.000Z system altare Live: 76e9b32
+2026-12-19T23:22:57.000Z system altare Building 76e9b32 while the current version keeps running
+2026-12-19T23:22:57.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 76e9b32
+2026-12-19T23:23:05.000Z system altare Switching to 76e9b32
+2026-12-19T23:23:07.000Z system altare Starting: npm run start:prod
+2026-12-19T23:23:07.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T23:23:07.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T23:23:09.000Z stdout web ◇ injected env (0) from .env // tip: ⌁ auth for agents [www.vestauth.com]
+2026-12-19T23:23:09.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T23:23:12.000Z system altare Live: 76e9b32
+2026-12-19T23:24:42.000Z stderr web [YOUTUBEJS][Parser]: InnertubeError: PlayerErrorCommand not found!
+2026-12-19T23:24:42.000Z stderr web This is a bug, want to help us fix it? Follow the instructions at https://github.com/LuanRT/YouTube.js/blob/main/docs/updating-the-parser.md or report it at https://github.com/LuanRT/YouTube.js/issues!
+2026-12-19T23:24:42.000Z stderr web Introspected and JIT generated this class in the meantime:
+2026-12-19T23:24:42.000Z stderr web class PlayerErrorCommand extends YTNode {
+2026-12-19T23:24:42.000Z stderr web   static type = 'PlayerErrorCommand';
+2026-12-19T23:24:42.000Z stderr web 
+2026-12-19T23:24:42.000Z stderr web   command: {
+2026-12-19T23:24:42.000Z stderr web     click_tracking_params: string,
+2026-12-19T23:24:42.000Z stderr web     show_engagement_panel_endpoint: NavigationEndpoint
+2026-12-19T23:24:42.000Z stderr web   };
+2026-12-19T23:24:42.000Z stderr web 
+2026-12-19T23:24:42.000Z stderr web   constructor(data: RawNode) {
+2026-12-19T23:24:42.000Z stderr web     super();
+2026-12-19T23:24:42.000Z stderr web     this.command = {
+2026-12-19T23:24:42.000Z stderr web       click_tracking_params: data.command.clickTrackingParams,
+2026-12-19T23:24:42.000Z stderr web       show_engagement_panel_endpoint: new NavigationEndpoint(data.command.showEngagementPanelEndpoint)
+2026-12-19T23:24:42.000Z stderr web     };
+2026-12-19T23:24:42.000Z stderr web   }
+2026-12-19T23:24:42.000Z stderr web }
+2026-12-19T23:24:42.000Z stderr web 
+2026-12-19T23:24:42.000Z stderr web     at ERROR_HANDLER (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:71:27)
+2026-12-19T23:24:42.000Z stderr web     at createRuntimeClass (file:///home/container/node_modules/youtubei.js/dist/src/parser/generator.js:320:5)
+2026-12-19T23:24:42.000Z stderr web     at generateRuntimeClass (file:///home/container/node_modules/youtubei.js/dist/src/parser/generator.js:371:21)
+2026-12-19T23:24:42.000Z stderr web     at parseItem (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:427:17)
+2026-12-19T23:24:42.000Z stderr web     at Module.parseResponse (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:277:27)
+2026-12-19T23:24:42.000Z stderr web     at new MediaInfo (file:///home/container/node_modules/youtubei.js/dist/src/core/mixins/MediaInfo.js:25:29)
+2026-12-19T23:24:42.000Z stderr web     at new VideoInfo (file:///home/container/node_modules/youtubei.js/dist/src/parser/youtube/VideoInfo.js:46:9)
+2026-12-19T23:24:42.000Z stderr web     at Innertube.getBasicInfo (file:///home/container/node_modules/youtubei.js/dist/src/Innertube.js:102:16)
+2026-12-19T23:24:42.000Z stderr web     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+2026-12-19T23:24:42.000Z stderr web     at async runWithInnertubeClients (file:///home/container/dist-server/server.js:1312:20) {
+2026-12-19T23:24:42.000Z stderr web   date: 2026-12-19T23:24:42.340Z,
+2026-12-19T23:24:42.000Z stderr web   version: '18.3.0',
+2026-12-19T23:24:42.000Z stderr web   info: undefined
+2026-12-19T23:24:42.000Z stderr web }
+2026-12-19T23:32:20.000Z system altare Building 9e40f86 while the current version keeps running
+2026-12-19T23:32:20.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 9e40f86
+2026-12-19T23:32:29.000Z system altare Switching to 9e40f86
+2026-12-19T23:32:31.000Z system altare Starting: npm run start:prod
+2026-12-19T23:32:31.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-19T23:32:31.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-19T23:32:33.000Z stdout web ◇ injected env (0) from .env // tip: ⌘ custom filepath { path: '/custom/path/.env' }
+2026-12-19T23:32:34.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-19T23:32:36.000Z system altare Live: 9e40f86
+2026-12-19T23:35:34.000Z stdout web [YouTube] init videoId=2yUZZbXvwHo cookieSource=YT_COOKIES_B64 hasSession=true hasSapisid=true
+2026-12-19T23:35:38.000Z stdout web [YouTube] client=WEB status=OK combined=0 adaptive=26 playable=0
+2026-12-19T23:35:40.000Z stderr web [YOUTUBEJS][Parser]: InnertubeError: PlayerErrorCommand not found!
+2026-12-19T23:35:40.000Z stderr web This is a bug, want to help us fix it? Follow the instructions at https://github.com/LuanRT/YouTube.js/blob/main/docs/updating-the-parser.md or report it at https://github.com/LuanRT/YouTube.js/issues!
+2026-12-19T23:35:40.000Z stderr web Introspected and JIT generated this class in the meantime:
+2026-12-19T23:35:40.000Z stderr web class PlayerErrorCommand extends YTNode {
+2026-12-19T23:35:40.000Z stderr web   static type = 'PlayerErrorCommand';
+2026-12-19T23:35:40.000Z stderr web 
+2026-12-19T23:35:40.000Z stderr web   command: {
+2026-12-19T23:35:40.000Z stderr web     click_tracking_params: string,
+2026-12-19T23:35:40.000Z stderr web     auth_required_command: NavigationEndpoint
+2026-12-19T23:35:40.000Z stderr web   };
+2026-12-19T23:35:40.000Z stderr web 
+2026-12-19T23:35:40.000Z stderr web   constructor(data: RawNode) {
+2026-12-19T23:35:40.000Z stderr web     super();
+2026-12-19T23:35:40.000Z stderr web     this.command = {
+2026-12-19T23:35:40.000Z stderr web       click_tracking_params: data.command.clickTrackingParams,
+2026-12-19T23:35:40.000Z stderr web       auth_required_command: new NavigationEndpoint(data.command.authRequiredCommand)
+2026-12-19T23:35:40.000Z stderr web     };
+2026-12-19T23:35:40.000Z stderr web   }
+2026-12-19T23:35:40.000Z stderr web }
+2026-12-19T23:35:40.000Z stderr web 
+2026-12-19T23:35:40.000Z stderr web     at ERROR_HANDLER (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:71:27)
+2026-12-19T23:35:40.000Z stderr web     at createRuntimeClass (file:///home/container/node_modules/youtubei.js/dist/src/parser/generator.js:320:5)
+2026-12-19T23:35:40.000Z stderr web     at generateRuntimeClass (file:///home/container/node_modules/youtubei.js/dist/src/parser/generator.js:371:21)
+2026-12-19T23:35:40.000Z stderr web     at parseItem (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:427:17)
+2026-12-19T23:35:40.000Z stderr web     at Module.parseResponse (file:///home/container/node_modules/youtubei.js/dist/src/parser/parser.js:277:27)
+2026-12-19T23:35:40.000Z stderr web     at new MediaInfo (file:///home/container/node_modules/youtubei.js/dist/src/core/mixins/MediaInfo.js:25:29)
+2026-12-19T23:35:40.000Z stderr web     at new VideoInfo (file:///home/container/node_modules/youtubei.js/dist/src/parser/youtube/VideoInfo.js:46:9)
+2026-12-19T23:35:40.000Z stderr web     at Innertube.getBasicInfo (file:///home/container/node_modules/youtubei.js/dist/src/Innertube.js:102:16)
+2026-12-19T23:35:40.000Z stderr web     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+2026-12-19T23:35:40.000Z stderr web     at async runWithInnertubeClients (file:///home/container/dist-server/server.js:1401:20) {
+2026-12-19T23:35:40.000Z stderr web   date: 2026-12-19T23:35:40.442Z,
+2026-12-19T23:35:40.000Z stderr web   version: '18.3.0',
+2026-12-19T23:35:40.000Z stderr web   info: undefined
+2026-12-19T23:35:40.000Z stderr web }
+2026-12-19T23:35:40.000Z stderr web [YouTube] client=TVHTML5 status=LOGIN_REQUIRED reason=Sign in to confirm you’re not a bot
+2026-12-19T23:35:42.000Z stdout web [YouTube] client=MWEB status=OK combined=1 adaptive=29 playable=1
+2026-12-19T23:40:40.000Z stdout web [YouTube] init videoId=Ii-dWrpSRZc cookieSource=YT_COOKIES_B64 hasSession=true hasSapisid=true
+2026-12-19T23:40:42.000Z stdout web [YouTube] client=WEB status=OK combined=0 adaptive=24 playable=0
+2026-12-19T23:40:45.000Z stderr web [YouTube] client=TVHTML5 status=LOGIN_REQUIRED reason=Sign in to confirm you’re not a bot
+2026-12-19T23:40:47.000Z stdout web [YouTube] client=MWEB status=OK combined=1 adaptive=27 playable=1
+2026-12-19T23:42:39.000Z stdout web [YouTube] init videoId=Ii-dWrpSRZc cookieSource=YT_COOKIES_B64 hasSession=true hasSapisid=true
+2026-12-19T23:42:42.000Z stdout web [YouTube] client=WEB status=OK combined=0 adaptive=24 playable=0
+2026-12-19T23:42:44.000Z stderr web [YouTube] client=TVHTML5 status=LOGIN_REQUIRED reason=Sign in to confirm you’re not a bot
+2026-12-19T23:42:46.000Z stdout web [YouTube] client=MWEB status=OK combined=1 adaptive=27 playable=1
+2026-12-20T00:20:03.000Z system altare Building 2461caf while the current version keeps running
+2026-12-20T00:20:03.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 2461caf
+2026-12-20T00:20:12.000Z system altare Switching to 2461caf
+2026-12-20T00:20:13.000Z system altare Starting: npm run start:prod
+2026-12-20T00:20:14.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-20T00:20:14.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-20T00:20:15.000Z stdout web ◇ injected env (0) from .env // tip: ◈ secrets for agents [www.dotenvx.com]
+2026-12-20T00:20:16.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-20T00:20:18.000Z system altare Live: 2461caf
+2026-12-20T00:25:09.000Z stdout web [TikTok] photos OK engine=tiktok-direct count=19/19
+2026-12-20T00:27:35.000Z stdout web [TikTok] audio OK engine=tiktok-direct sizeKB=113 dur=0:19
+2026-12-20T00:32:49.000Z system altare Building 1c21c33 while the current version keeps running
+2026-12-20T00:32:49.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 1c21c33
+2026-12-20T00:32:57.000Z system altare Switching to 1c21c33
+2026-12-20T00:32:58.000Z system altare Starting: npm run start:prod
+2026-12-20T00:32:59.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-20T00:32:59.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-20T00:33:00.000Z stdout web ◇ injected env (0) from .env // tip: ⌘ enable debugging { debug: true }
+2026-12-20T00:33:01.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-20T00:33:03.000Z system altare Live: 1c21c33
+2026-12-20T00:34:21.000Z stdout web [TikTok] photos OK engine=tiktok-direct count=10/10
+2026-12-20T00:34:22.000Z stdout web [TikTok] carousel OK part=1/1 cards=10
+2026-12-20T00:35:02.000Z stdout web [TikTok] photos OK engine=tiktok-direct count=19/19
+2026-12-20T00:35:03.000Z stdout web [TikTok] carousel OK part=1/2 cards=10
+2026-12-20T00:35:05.000Z stdout web [TikTok] carousel OK part=2/2 cards=9
+2026-12-20T00:35:35.000Z stdout web [TikTok] photos OK engine=tiktok-direct count=15/15
+2026-12-20T00:35:37.000Z stdout web [TikTok] carousel OK part=1/2 cards=10
+2026-12-20T00:35:38.000Z stdout web [TikTok] carousel OK part=2/2 cards=5
+2026-12-20T00:48:58.000Z system altare Building 13c7e47 while the current version keeps running
+2026-12-20T00:48:58.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 13c7e47
+2026-12-20T00:49:06.000Z system altare Switching to 13c7e47
+2026-12-20T00:49:07.000Z system altare Starting: npm run start:prod
+2026-12-20T00:49:08.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-20T00:49:08.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-20T00:49:09.000Z stdout web ◇ injected env (0) from .env // tip: ⌘ suppress logs { quiet: true }
+2026-12-20T00:49:10.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-20T00:49:12.000Z system altare Live: 13c7e47
+2026-12-20T00:51:42.000Z stdout web [TikTok] live_images detectados: 19/19
+2026-12-20T00:51:45.000Z stdout web [TikTok] slides OK engine=tikwm count=19/19 liveVideos=19 images=0
+2026-12-20T00:51:51.000Z stdout web [TikTok] carousel OK part=1/2 cards=10 videos=10 photos=0
+2026-12-20T00:51:55.000Z stdout web [TikTok] carousel OK part=2/2 cards=9 videos=9 photos=0
+2026-12-20T00:53:05.000Z stdout web [TikTok] slides OK engine=tiktok-direct count=10/10 liveVideos=0 images=10
+2026-12-20T00:53:06.000Z stdout web [TikTok] carousel OK part=1/1 cards=10 videos=0 photos=10
+2026-12-20T00:54:24.000Z stdout web [TikTok] live_images detectados: 15/15
+2026-12-20T00:54:26.000Z stdout web [TikTok] slides OK engine=tikwm count=15/15 liveVideos=15 images=0
+2026-12-20T00:54:29.000Z stdout web [TikTok] carousel OK part=1/2 cards=10 videos=10 photos=0
+2026-12-20T00:54:32.000Z stdout web [TikTok] carousel OK part=2/2 cards=5 videos=5 photos=0
+2026-12-20T01:36:25.000Z system altare Building 595641b while the current version keeps running
+2026-12-20T01:36:25.000Z system altare Downloading Lenoxlkz/Hydrogen-bot at 595641b
+2026-12-20T01:36:31.000Z system altare Switching to 595641b
+2026-12-20T01:36:32.000Z system altare Starting: npm run start:prod
+2026-12-20T01:36:32.000Z stderr web npm notice run react-example@0.0.0 start:prod
+2026-12-20T01:36:32.000Z stderr web npm notice run node scripts/start-prod.mjs
+2026-12-20T01:36:33.000Z stdout web ◇ injected env (0) from .env // tip: ◈ secrets for agents [www.dotenvx.com]
+2026-12-20T01:36:34.000Z stdout web WhatsApp Bot Bridge server running at http://0.0.0.0:25356
+2026-12-20T01:36:37.000Z system altare Live: 595641b
+2026-12-20T01:39:57.000Z stdout web [X] media OK engine=fxtwitter count=4/4 videos=4 photos=0
+2026-12-20T01:39:59.000Z stdout web [X] carousel OK part=1/1 cards=4 videos=4 photos=0
+2026-12-20T01:40:55.000Z stdout web [X] media OK engine=fxtwitter count=3/3 videos=0 photos=3
+2026-12-20T01:40:56.000Z stdout web [X] carousel OK part=1/1 cards=3 videos=0 photos=3
+2026-12-20T01:41:47.000Z stdout web [X] media OK engine=fxtwitter count=1/1 videos=1 photos=0
+2026-12-20T01:42:10.000Z stdout web [X] media OK engine=fxtwitter count=1/1 videos=0 photos=1
