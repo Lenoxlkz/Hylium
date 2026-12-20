@@ -342,6 +342,22 @@ class LocalSqliteStore {
         response: 'Uso: {prefijo}iga <enlace de Instagram>',
       },
       {
+        id: 'sys-fb',
+        trigger: 'fb',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Descarga fotos, videos, reels y carruseles de Facebook en WhatsApp (alias: facebook, fbv, fbfotos, fbreel).',
+        response: 'Uso: {prefijo}fb <enlace de Facebook>',
+      },
+      {
+        id: 'sys-fba',
+        trigger: 'fba',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Extrae el audio de Facebook (reels/videos y posts de fotos con audio) como Nota de Voz PTT (alias: fbaudio, fbvoz).',
+        response: 'Uso: {prefijo}fba <enlace de Facebook>',
+      },
+      {
         id: 'sys-permisos',
         trigger: 'permisos',
         category: 'moderacion',

@@ -38,6 +38,8 @@ Todas las descargas respetan los formatos nativos de WhatsApp:
 | **X (Twitter)** | `!xa <url>` | `!xaudio`, `!xvoz`, `!twa`, `!twittera` | Extrae el audio de un video como Nota de Voz (PTT). |
 | **Instagram** | `!ig <url>` | `!instagram`, `!insta`, `!igv`, `!igdl`, `!igimg`, `!igfoto`, `!igfotos`, `!reel`, `!reels` | Fotos, videos, reels y carruseles (detectando cada elemento por separado sin fiarse solo de `/p/` o `/reel/`). |
 | **Instagram** | `!iga <url>` | `!igaudio`, `!igvoz`, `!instaa`, `!instaaudio`, `!reelaudio` | Extrae el audio de reels/videos como Nota de Voz (PTT). Con cookies también accede a la música de fondo en posts de fotos y carruseles con clips mudos. |
+| **Facebook** | `!fb <url>` | `!facebook`, `!fbv`, `!fbdl`, `!fbimg`, `!fbfoto`, `!fbfotos`, `!fbreel` | Fotos, videos, reels y publicaciones con varias fotos (soporta enlaces `/share/...`) en carrusel horizontal. |
+| **Facebook** | `!fba <url>` | `!fbaudio`, `!fbvoz`, `!facebooka` | Extrae el audio de reels/videos y posts de fotos con música como Nota de Voz (PTT). |
 
 > **Nota sobre Instagram:** las publicaciones y reels públicos funcionan sin cookies. Sin embargo, cuando una publicación `/p/` (carrusel de fotos o videos) usa música de fondo de Instagram, la vista pública no incluye esa pista de audio. Al configurar `IG_COOKIES_B64`, el bot puede extraerla en `!iga` e incrustarla automáticamente en los videos mudos de un carrusel en `!ig`.
 
@@ -55,6 +57,18 @@ Todas las descargas respetan los formatos nativos de WhatsApp:
 - **`ffmpeg` y `ffprobe`** instalados en el sistema (necesarios para convertir notas de voz OGG/Opus, generar miniaturas, verificar pistas de audio y mezclar audio en carruseles).
 - **`yt-dlp`** *(opcional, recomendado como respaldo)*: mejora el soporte ante bloqueos o cambios en YouTube y redes sociales.
 - **Almacenamiento persistente** para la carpeta `./data` (o la ruta definida en `SQLITE_DB_PATH`).
+
+### Recursos recomendados del servidor
+
+Para mantener el bot estable y evitar sobrecargas según el nivel de uso:
+
+| Escenario | RAM mínima | vCPU recomendada |
+| :--- | :--- | :--- |
+| **Uso personal casual** | `500 MB` | Básica |
+| **Descargas concurrentes / procesos seguidos o en cola** | `1 GB` | `0.60` núcleos |
+| **Comunidad de WhatsApp (mayor tráfico)** | `2.5 – 4 GB` | `1.20` núcleos |
+
+> **Nota sobre CPU:** conviene dejar margen de procesador para tolerar picos de uso. La exigencia real durante descargas y conversiones multimedia (`ffmpeg`, generación de miniaturas y notas de voz) golpea sobre todo a la **CPU**, ya que la RAM por sí sola no absorbe esos picos.
 
 ---
 
@@ -118,6 +132,7 @@ En cada plataforma existen **tres formas** de pasar cookies (se evalúan en este
 | **TikTok** | `TIKTOK_COOKIES_B64`<br>`TIKTOK_COOKIES`<br>`TIKTOK_COOKIES_PATH` | Opcional. El contenido público funciona sin cookies; solo hacen falta si TikTok solicita sesión o verificación. |
 | **X (Twitter)** | `X_COOKIES_B64`<br>`X_COOKIES`<br>`X_COOKIES_PATH` | Opcional. Las publicaciones públicas funcionan sin cookies; útiles para contenido privado o restringido (+18) junto con `yt-dlp`. |
 | **Instagram** | `IG_COOKIES_B64`<br>`IG_COOKIES`<br>`IG_COOKIES_PATH` | Opcional. Desbloquea publicaciones/reels restringidos, música de fondo en posts de fotos (`!iga`) y audio de fondo para mezclar en carruseles de videos mudos (`!ig`). |
+| **Facebook** | `FB_COOKIES_B64`<br>`FB_COOKIES`<br>`FB_COOKIES_PATH` | Opcional. Las publicaciones, reels y carruseles con audio públicos funcionan sin cookies; solo hacen falta para contenido privado o que pida iniciar sesión. |
 
 > **Seguridad:** nunca subas archivos `.env`, `cookies.txt` ni `data/bot.sqlite` a un repositorio público. Las cookies permiten actuar en nombre de tu cuenta; usa una cuenta secundaria si vas a desplegar en la nube.
 

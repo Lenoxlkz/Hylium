@@ -30,6 +30,12 @@ import {
   downloadInstagramVoiceNote,
   type DownloadedInstagramPost,
 } from './instagramService.js';
+import {
+  resolveFacebookMeta,
+  downloadFacebookMedia,
+  downloadFacebookVoiceNote,
+  type DownloadedFacebookPost,
+} from './facebookService.js';
 
 // Safe ESM/CJS interop for @whiskeysockets/baileys 6.7.x
 const baileysNS: any =
@@ -991,6 +997,16 @@ class BotManager {
       instaa: 'iga',
       instaaudio: 'iga',
       reelaudio: 'iga',
+      facebook: 'fb',
+      fbv: 'fb',
+      fbdl: 'fb',
+      fbimg: 'fb',
+      fbfoto: 'fb',
+      fbfotos: 'fb',
+      fbreel: 'fb',
+      fbaudio: 'fba',
+      fbvoz: 'fba',
+      facebooka: 'fba',
       perms: 'permisos',
       publico: 'permisos',
     };
@@ -1004,7 +1020,7 @@ class BotManager {
     }
 
     // 3. Prefix match mode fallback for custom prefix commands
-    const systemSpecialTriggers = new Set(['yt', 'ytv', 'yta', 'play', 'tt', 'tta', 'x', 'xa', 'ig', 'iga', 'permisos']);
+    const systemSpecialTriggers = new Set(['yt', 'ytv', 'yta', 'play', 'tt', 'tta', 'x', 'xa', 'ig', 'iga', 'fb', 'fba', 'permisos']);
     const prefixMatch = enabledCommands.find(
       (c) =>
         c.matchMode === 'prefix' &&
@@ -1278,7 +1294,7 @@ class BotManager {
     msg: any,
     remoteJid: string,
     opts: {
-      platform: 'TikTok' | 'X' | 'Instagram';
+      platform: 'TikTok' | 'X' | 'Instagram' | 'Facebook';
       postUrl: string;
       title: string;
       author: string;
@@ -1556,6 +1572,121 @@ class BotManager {
     } catch (err: any) {
       const elapsedMs = Math.max(1, Math.round(performance.now() - start));
       const errorText = err?.message || 'No se pudo procesar el enlace de Instagram.';
+      await sock
+        .sendMessage(remoteJid, { react: { text: '❌', key: msg.key } })
+        .catch(() => {});
+      const sentErr = await sock.sendMessage(
+        remoteJid,
+        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentErr);
+
+      sqliteStore.addLog({
+        level: 'error',
+        source: 'whatsapp',
+        command: `${prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Error en ${prefix}${matched.invokedTrigger}: ${errorText}`,
+        latencyMs: elapsedMs,
+      });
+    } finally {
+      await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+      this.emitStatus();
+    }
+  }
+
+  private async handleFacebookWhatsAppCommand(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    matched: { cmd: BotCommandRecord; args: string; invokedTrigger: string },
+    senderName: string,
+    senderRaw: string
+  ): Promise<void> {
+    const settings = sqliteStore.getSettings();
+    const prefix = settings.prefix;
+    const actionKey = matched.cmd.trigger.toLowerCase();
+    const inputUrl = matched.args.trim();
+
+    if (!inputUrl) {
+      const usage = this.renderCommandResponse(matched.cmd, {
+        senderName,
+        args: '',
+        latencyMs: this.lastLatencyMs ?? 1,
+      });
+      const sent = await sock.sendMessage(remoteJid, { text: usage }, { quoted: msg });
+      this.trackSentMessage(sent);
+      return;
+    }
+
+    const start = performance.now();
+    await sock
+      .sendMessage(remoteJid, { react: { text: '⏳', key: msg.key } })
+      .catch(() => {});
+
+    try {
+      if (actionKey === 'fb') {
+        await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+        const media: DownloadedFacebookPost = await downloadFacebookMedia(inputUrl);
+        const deliveryMode = await this.sendMediaCarouselCards(sock, msg, remoteJid, {
+          platform: 'Facebook',
+          postUrl: media.meta.url,
+          title: media.meta.title,
+          author: media.meta.author,
+          items: media.items,
+        });
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+        this.lastLatencyMs = elapsedMs;
+        sqliteStore.incrementCommandUsage(matched.cmd.id);
+        sqliteStore.addLog({
+          level: 'command',
+          source: 'whatsapp',
+          command: `${prefix}${matched.invokedTrigger}`,
+          sender: `${senderName} (+${senderRaw})`,
+          summary: `Facebook media (${media.items.length}: ${media.meta.videosCount} videos, ${media.meta.photosCount} fotos) enviado como ${deliveryMode === 'carousel' ? 'carrusel horizontal' : 'nativo'} (${media.engine})`,
+          latencyMs: elapsedMs,
+        });
+        await sock
+          .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+          .catch(() => {});
+        return;
+      }
+
+      // Audio voice note: 'fba'
+      await sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
+      const voice = await downloadFacebookVoiceNote(inputUrl);
+
+      const audioPayload = {
+        audio: voice.buffer,
+        ptt: true,
+        mimetype: 'audio/ogg; codecs=opus',
+        seconds: voice.seconds,
+        ...(voice.waveform ? { waveform: voice.waveform } : {}),
+      } as unknown as Baileys.AnyMessageContent;
+
+      const sent = await sock.sendMessage(remoteJid, audioPayload, { quoted: msg });
+      this.trackSentMessage(sent);
+
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const sizeKb = Math.round(voice.buffer.length / 1024);
+      this.lastLatencyMs = elapsedMs;
+      sqliteStore.incrementCommandUsage(matched.cmd.id);
+      sqliteStore.addLog({
+        level: 'command',
+        source: 'whatsapp',
+        command: `${prefix}${matched.invokedTrigger}`,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Facebook nota de voz enviada: "${voice.meta.title}" (${voice.seconds}s, ${sizeKb} KB, ${voice.engine})`,
+        latencyMs: elapsedMs,
+      });
+      await sock
+        .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+        .catch(() => {});
+    } catch (err: any) {
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const errorText = err?.message || 'No se pudo procesar el enlace de Facebook.';
       await sock
         .sendMessage(remoteJid, { react: { text: '❌', key: msg.key } })
         .catch(() => {});
@@ -1935,6 +2066,11 @@ class BotManager {
       return;
     }
 
+    if (matched.cmd.type === 'system' && (triggerKey === 'fb' || triggerKey === 'fba')) {
+      await this.handleFacebookWhatsAppCommand(sock, msg, remoteJid, matched, senderName, senderRaw);
+      return;
+    }
+
     const start = performance.now();
     const currentLatency = this.lastLatencyMs ?? Math.max(1, Math.round(performance.now() - start));
 
@@ -2249,6 +2385,59 @@ class BotManager {
           matched: true,
           command: `${settings.prefix}${matched.invokedTrigger}`,
           output: `Error validando enlace de Instagram: ${err?.message || 'desconocido'}`,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      }
+    }
+
+    if (matched.cmd.type === 'system' && (triggerKey === 'fb' || triggerKey === 'fba')) {
+      const query = matched.args.trim();
+      if (!query) {
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: this.renderCommandResponse(matched.cmd, {
+            senderName: 'Administrador Panel',
+            args: '',
+            latencyMs: 1,
+          }),
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      }
+      try {
+        const [meta, caps] = await Promise.all([resolveFacebookMeta(query), getMediaCapabilities()]);
+        const desc =
+          meta.videosCount > 0 && meta.photosCount > 0
+            ? `${meta.videosCount} videos y ${meta.photosCount} fotos`
+            : meta.videosCount > 0
+            ? `${meta.videosCount} video${meta.videosCount > 1 ? 's' : ''}`
+            : `${meta.photosCount} foto${meta.photosCount > 1 ? 's' : ''}`;
+        const modeLabel =
+          triggerKey === 'fba'
+            ? 'Nota de Voz WhatsApp PTT (OGG Opus + waveform)'
+            : meta.itemsCount > 1
+            ? `Carrusel horizontal WhatsApp (${desc})`
+            : meta.videosCount === 1
+            ? 'Video nativo MP4 H.264/AAC'
+            : 'Foto nativa HD';
+        const output =
+          `Facebook resuelto correctamente:\n` +
+          `• Título: ${meta.title}\n` +
+          `• Autor: ${meta.author}\n` +
+          `• Contenido: ${desc}${meta.durationSeconds > 0 ? ` (${meta.durationSeconds}s)` : ''}${meta.hasBackgroundAudio ? ' · Audio de fondo detectado' : ''}\n` +
+          `• Formato WhatsApp: ${modeLabel}\n` +
+          `• Motor servidor: ${caps.ffmpeg ? 'ffmpeg OK' : 'ffmpeg faltante'} · fb-ssr${caps.ytDlp ? '/yt-dlp' : ''}`;
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      } catch (err: any) {
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: `Error validando enlace de Facebook: ${err?.message || 'desconocido'}`,
           latencyMs: Math.max(1, Math.round(performance.now() - start)),
         };
       }

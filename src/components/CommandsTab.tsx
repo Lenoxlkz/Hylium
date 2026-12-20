@@ -61,7 +61,7 @@ const COMMAND_THEMES: ThemeMeta[] = [
     id: 'descargas',
     code: '1.3',
     label: 'Descargas',
-    description: 'YouTube, TikTok, X e Instagram en video/carrusel nativo WhatsApp y audio como Nota de Voz (PTT)',
+    description: 'YouTube, TikTok, X, Instagram y Facebook en video/carrusel nativo WhatsApp y audio como Nota de Voz (PTT)',
     Icon: Video,
   },
   {
