@@ -36,6 +36,19 @@ import {
   downloadFacebookVoiceNote,
   type DownloadedFacebookPost,
 } from './facebookService.js';
+import {
+  SPOTIFY_MAX_ALBUM_BATCH,
+  SPOTIFY_SESSION_TTL_MS,
+  formatSpotifyDuration,
+  resolveSpotifyMeta,
+  downloadSpotifyCover,
+  formatSpotifyAlbumList,
+  parseTrackSelection,
+  findYouTubeMatchForSpotifyTrack,
+  downloadSpotifyTrackAudio,
+  type SpotifyAlbumMeta,
+  type SpotifyTrackItem,
+} from './spotifyService.js';
 
 // Safe ESM/CJS interop for @whiskeysockets/baileys 6.7.x
 const baileysNS: any =
@@ -139,6 +152,8 @@ class BotManager {
   private pairingExpireTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
   private sentMessageIds = new Set<string>();
+  private spotifyAlbumSessions = new Map<string, { album: SpotifyAlbumMeta; expiresAt: number }>();
+  private spotifyBusySessions = new Set<string>();
   private statusListeners = new Set<(status: BotPublicStatus) => void>();
   private startedAt = Date.now();
   private logger = pino({ level: 'silent' });
@@ -1007,6 +1022,10 @@ class BotManager {
       fbaudio: 'fba',
       fbvoz: 'fba',
       facebooka: 'fba',
+      spotify: 'sp',
+      spdl: 'sp',
+      spalbum: 'sp',
+      spaudio: 'sp',
       perms: 'permisos',
       publico: 'permisos',
     };
@@ -1020,7 +1039,7 @@ class BotManager {
     }
 
     // 3. Prefix match mode fallback for custom prefix commands
-    const systemSpecialTriggers = new Set(['yt', 'ytv', 'yta', 'play', 'tt', 'tta', 'x', 'xa', 'ig', 'iga', 'fb', 'fba', 'permisos']);
+    const systemSpecialTriggers = new Set(['yt', 'ytv', 'yta', 'play', 'tt', 'tta', 'x', 'xa', 'ig', 'iga', 'fb', 'fba', 'sp', 'permisos']);
     const prefixMatch = enabledCommands.find(
       (c) =>
         c.matchMode === 'prefix' &&
@@ -1711,6 +1730,407 @@ class BotManager {
     }
   }
 
+  private getSpotifySessionKey(remoteJid: string, senderRaw: string): string {
+    return `${remoteJid}::${senderRaw}`;
+  }
+
+  private getActiveSpotifyAlbumSession(sessionKey: string): SpotifyAlbumMeta | null {
+    const now = Date.now();
+    // Lazy TTL sweep
+    for (const [key, entry] of this.spotifyAlbumSessions.entries()) {
+      if (entry.expiresAt <= now) {
+        this.spotifyAlbumSessions.delete(key);
+      }
+    }
+    const entry = this.spotifyAlbumSessions.get(sessionKey);
+    if (!entry) return null;
+    return entry.album;
+  }
+
+  private async sendSpotifyTrackVoiceNote(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    track: SpotifyTrackItem,
+    headerText: string,
+    coverBuf?: Buffer
+  ): Promise<{ seconds: number; sizeKb: number; engine: string; matchedTitle: string }> {
+    if (coverBuf) {
+      const sentInfo = await sock.sendMessage(
+        remoteJid,
+        { image: coverBuf, caption: headerText },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentInfo);
+    } else {
+      const sentInfo = await sock.sendMessage(remoteJid, { text: headerText }, { quoted: msg });
+      this.trackSentMessage(sentInfo);
+    }
+
+    await sock.sendPresenceUpdate('recording', remoteJid).catch(() => {});
+    const downloaded = await downloadSpotifyTrackAudio(track);
+    const audioPayload = {
+      audio: downloaded.voice.buffer,
+      ptt: true,
+      mimetype: 'audio/ogg; codecs=opus',
+      seconds: downloaded.voice.seconds,
+      ...(downloaded.voice.waveform ? { waveform: downloaded.voice.waveform } : {}),
+    } as unknown as Baileys.AnyMessageContent;
+
+    const sentAudio = await sock.sendMessage(remoteJid, audioPayload, { quoted: msg });
+    this.trackSentMessage(sentAudio);
+    return {
+      seconds: downloaded.voice.seconds,
+      sizeKb: Math.round(downloaded.voice.buffer.length / 1024),
+      engine: downloaded.voice.engine,
+      matchedTitle: downloaded.matchedYouTube.title,
+    };
+  }
+
+  private async downloadAndSendSpotifyAlbumSelection(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    cmd: BotCommandRecord,
+    invokedLabel: string,
+    senderName: string,
+    senderRaw: string,
+    sessionKey: string,
+    album: SpotifyAlbumMeta,
+    rawSelection: string
+  ): Promise<void> {
+    const settings = sqliteStore.getSettings();
+    const prefix = settings.prefix;
+
+    if (this.spotifyBusySessions.has(sessionKey)) {
+      const sentBusy = await sock.sendMessage(
+        remoteJid,
+        { text: 'Todavía estoy descargando tu tanda anterior de Spotify. Espera a que termine antes de pedir más.' },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentBusy);
+      return;
+    }
+
+    let parsedSel: { selected: number[]; invalid: number[]; truncated: boolean };
+    try {
+      parsedSel = parseTrackSelection(rawSelection, album.totalTracks, SPOTIFY_MAX_ALBUM_BATCH);
+    } catch (err: any) {
+      const sentErr = await sock.sendMessage(
+        remoteJid,
+        { text: `${err?.message || 'Selección inválida.'}\nEjemplo: *1, 3, 5* (máx. ${SPOTIFY_MAX_ALBUM_BATCH}).` },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentErr);
+      return;
+    }
+
+    if (parsedSel.selected.length === 0) {
+      const sentNone = await sock.sendMessage(
+        remoteJid,
+        {
+          text:
+            `Ninguno de esos números está en el álbum (*1* a *${album.totalTracks}*).` +
+            `\nUsa *${prefix}sp lista* para volver a ver las canciones.`,
+        },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentNone);
+      return;
+    }
+
+    // Refresh session TTL so user can pick again after this batch
+    this.spotifyAlbumSessions.set(sessionKey, {
+      album,
+      expiresAt: Date.now() + SPOTIFY_SESSION_TTL_MS,
+    });
+
+    const start = performance.now();
+    this.spotifyBusySessions.add(sessionKey);
+    await sock
+      .sendMessage(remoteJid, { react: { text: '⏳', key: msg.key } })
+      .catch(() => {});
+
+    try {
+      const notes: string[] = [];
+      if (parsedSel.truncated) {
+        notes.push(`Se limitó a las primeras ${SPOTIFY_MAX_ALBUM_BATCH} canciones por tanda.`);
+      }
+      if (parsedSel.invalid.length > 0) {
+        notes.push(`Números fuera de rango omitidos: ${parsedSel.invalid.join(', ')}.`);
+      }
+
+      const queueText =
+        `🎧 Descargando *${parsedSel.selected.length}* ${parsedSel.selected.length === 1 ? 'canción' : 'canciones'} de *${album.title}* (una a la vez)...` +
+        (notes.length > 0 ? `\n_${notes.join(' ')}_` : '');
+      const sentQueue = await sock.sendMessage(remoteJid, { text: queueText }, { quoted: msg });
+      this.trackSentMessage(sentQueue);
+
+      let okCount = 0;
+      const failed: string[] = [];
+
+      // Download strictly sequentially to protect CPU/RAM and rate limits
+      for (const trackNum of parsedSel.selected) {
+        const track = album.tracks.find((t) => t.index === trackNum);
+        if (!track) continue;
+        const durText = track.durationSeconds > 0 ? ` (${formatSpotifyDuration(track.durationSeconds)})` : '';
+        const header = `🎵 *${track.index}. ${track.title}* — ${track.artists}${durText}`;
+        try {
+          await this.sendSpotifyTrackVoiceNote(sock, msg, remoteJid, track, header);
+          okCount++;
+        } catch (err: any) {
+          failed.push(`${track.index}. ${track.title}: ${err?.message || 'error'}`);
+        }
+      }
+
+      const doneLines = [
+        `✅ Tanda terminada: *${okCount}/${parsedSel.selected.length}* enviadas de *${album.title}*.`,
+      ];
+      if (failed.length > 0) {
+        doneLines.push(`No pude descargar:\n${failed.map((f) => `• ${f}`).join('\n')}`);
+      }
+      doneLines.push(
+        `Puedes elegir otros números (ej. *2, 4*), ver *${prefix}sp lista*, escanear otro enlace o usar *${prefix}sp cancelar*.`
+      );
+      const sentDone = await sock.sendMessage(
+        remoteJid,
+        { text: doneLines.join('\n\n') },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentDone);
+
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      this.lastLatencyMs = elapsedMs;
+      sqliteStore.incrementCommandUsage(cmd.id);
+      sqliteStore.addLog({
+        level: failed.length > 0 && okCount === 0 ? 'error' : failed.length > 0 ? 'warn' : 'command',
+        source: 'whatsapp',
+        command: invokedLabel,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Spotify álbum "${album.title}": ${okCount}/${parsedSel.selected.length} pistas enviadas (${parsedSel.selected.join(', ')})`,
+        latencyMs: elapsedMs,
+      });
+
+      await sock
+        .sendMessage(remoteJid, { react: { text: okCount > 0 ? '✅' : '❌', key: msg.key } })
+        .catch(() => {});
+    } catch (err: any) {
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const errorText = err?.message || 'Error al descargar las canciones del álbum.';
+      await sock
+        .sendMessage(remoteJid, { react: { text: '❌', key: msg.key } })
+        .catch(() => {});
+      const sentErr = await sock.sendMessage(
+        remoteJid,
+        { text: `No pude completar la descarga de Spotify:\n${errorText}` },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentErr);
+      sqliteStore.addLog({
+        level: 'error',
+        source: 'whatsapp',
+        command: invokedLabel,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Error en ${invokedLabel}: ${errorText}`,
+        latencyMs: elapsedMs,
+      });
+    } finally {
+      this.spotifyBusySessions.delete(sessionKey);
+      await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+      this.emitStatus();
+    }
+  }
+
+  private async handleSpotifyWhatsAppCommand(
+    sock: WASocket,
+    msg: any,
+    remoteJid: string,
+    matched: { cmd: BotCommandRecord; args: string; invokedTrigger: string },
+    senderName: string,
+    senderRaw: string
+  ): Promise<void> {
+    const settings = sqliteStore.getSettings();
+    const prefix = settings.prefix;
+    const rawArg = matched.args.trim();
+    const sessionKey = this.getSpotifySessionKey(remoteJid, senderRaw);
+    const invokedLabel = `${prefix}${matched.invokedTrigger}`;
+
+    if (!rawArg) {
+      const usage =
+        `Uso de *${prefix}sp*:\n` +
+        `• Canción: *${prefix}sp <enlace de track>*\n` +
+        `• Escanear álbum: *${prefix}sp <enlace de album>*\n` +
+        `• Elegir pistas del álbum escaneado: *1, 3, 5* o *${prefix}sp 1, 3, 5* (máx. ${SPOTIFY_MAX_ALBUM_BATCH})\n` +
+        `• Ver lista actual: *${prefix}sp lista*\n` +
+        `• Cerrar selección: *${prefix}sp cancelar*`;
+      const sent = await sock.sendMessage(remoteJid, { text: usage }, { quoted: msg });
+      this.trackSentMessage(sent);
+      return;
+    }
+
+    const lowerArg = rawArg.toLowerCase();
+
+    if (lowerArg === 'cancelar' || lowerArg === 'cancel') {
+      const existed = this.spotifyAlbumSessions.delete(sessionKey);
+      const sent = await sock.sendMessage(
+        remoteJid,
+        {
+          text: existed
+            ? 'Selección de álbum de Spotify cancelada.'
+            : 'No tienes ningún álbum de Spotify pendiente de selección.',
+        },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sent);
+      return;
+    }
+
+    if (lowerArg === 'lista' || lowerArg === 'list') {
+      const activeAlbum = this.getActiveSpotifyAlbumSession(sessionKey);
+      if (!activeAlbum) {
+        const sent = await sock.sendMessage(
+          remoteJid,
+          { text: `No tienes ningún álbum escaneado activo. Envía *${prefix}sp <enlace de album>* primero.` },
+          { quoted: msg }
+        );
+        this.trackSentMessage(sent);
+        return;
+      }
+      this.spotifyAlbumSessions.set(sessionKey, {
+        album: activeAlbum,
+        expiresAt: Date.now() + SPOTIFY_SESSION_TTL_MS,
+      });
+      const sent = await sock.sendMessage(
+        remoteJid,
+        { text: formatSpotifyAlbumList(activeAlbum, prefix) },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sent);
+      return;
+    }
+
+    // Comma-separated track numbers for active album scan
+    if (/^\d{1,3}(?:\s*,\s*\d{1,3})*$/.test(rawArg)) {
+      const activeAlbum = this.getActiveSpotifyAlbumSession(sessionKey);
+      if (!activeAlbum) {
+        const sent = await sock.sendMessage(
+          remoteJid,
+          { text: `No tienes ningún álbum escaneado activo. Envía *${prefix}sp <enlace de album>* primero.` },
+          { quoted: msg }
+        );
+        this.trackSentMessage(sent);
+        return;
+      }
+      await this.downloadAndSendSpotifyAlbumSelection(
+        sock,
+        msg,
+        remoteJid,
+        matched.cmd,
+        invokedLabel,
+        senderName,
+        senderRaw,
+        sessionKey,
+        activeAlbum,
+        rawArg
+      );
+      return;
+    }
+
+    const start = performance.now();
+    await sock
+      .sendMessage(remoteJid, { react: { text: '⏳', key: msg.key } })
+      .catch(() => {});
+
+    try {
+      await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
+      const meta = await resolveSpotifyMeta(rawArg);
+
+      if (meta.kind === 'album') {
+        this.spotifyAlbumSessions.set(sessionKey, {
+          album: meta,
+          expiresAt: Date.now() + SPOTIFY_SESSION_TTL_MS,
+        });
+        const listText = formatSpotifyAlbumList(meta, prefix);
+        const coverBuf = await downloadSpotifyCover(meta.coverUrl);
+        if (coverBuf) {
+          const sentCover = await sock.sendMessage(
+            remoteJid,
+            { image: coverBuf, caption: listText },
+            { quoted: msg }
+          );
+          this.trackSentMessage(sentCover);
+        } else {
+          const sentList = await sock.sendMessage(remoteJid, { text: listText }, { quoted: msg });
+          this.trackSentMessage(sentList);
+        }
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+        this.lastLatencyMs = elapsedMs;
+        sqliteStore.incrementCommandUsage(matched.cmd.id);
+        sqliteStore.addLog({
+          level: 'command',
+          source: 'whatsapp',
+          command: invokedLabel,
+          sender: `${senderName} (+${senderRaw})`,
+          summary: `Spotify álbum escaneado: "${meta.title}" — ${meta.artists} (${meta.totalTracks} canciones)`,
+          latencyMs: elapsedMs,
+        });
+        await sock
+          .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+          .catch(() => {});
+        return;
+      }
+
+      // Single track
+      const track = meta.track;
+      const durText = track.durationSeconds > 0 ? ` (${formatSpotifyDuration(track.durationSeconds)})` : '';
+      const header =
+        `🎵 *${track.title}*\n` +
+        `👤 ${track.artists}${durText}\n` +
+        `_Preparando nota de voz..._`;
+      const coverBuf = await downloadSpotifyCover(track.coverUrl);
+      const info = await this.sendSpotifyTrackVoiceNote(sock, msg, remoteJid, track, header, coverBuf);
+
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      this.lastLatencyMs = elapsedMs;
+      sqliteStore.incrementCommandUsage(matched.cmd.id);
+      sqliteStore.addLog({
+        level: 'command',
+        source: 'whatsapp',
+        command: invokedLabel,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Spotify canción enviada: "${track.title}" - ${track.artists} (${info.seconds}s, ${info.sizeKb} KB, ${info.engine})`,
+        latencyMs: elapsedMs,
+      });
+      await sock
+        .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+        .catch(() => {});
+    } catch (err: any) {
+      const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+      const errorText = err?.message || 'No se pudo procesar el enlace de Spotify.';
+      await sock
+        .sendMessage(remoteJid, { react: { text: '❌', key: msg.key } })
+        .catch(() => {});
+      const sentErr = await sock.sendMessage(
+        remoteJid,
+        { text: `No pude completar *${invokedLabel}*:\n${errorText}` },
+        { quoted: msg }
+      );
+      this.trackSentMessage(sentErr);
+      sqliteStore.addLog({
+        level: 'error',
+        source: 'whatsapp',
+        command: invokedLabel,
+        sender: `${senderName} (+${senderRaw})`,
+        summary: `Error en ${invokedLabel}: ${errorText}`,
+        latencyMs: elapsedMs,
+      });
+    } finally {
+      await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
+      this.emitStatus();
+    }
+  }
+
   private async handleXWhatsAppCommand(
     sock: WASocket,
     msg: any,
@@ -1993,7 +2413,46 @@ class BotManager {
       msg.message.videoMessage?.caption ||
       '';
 
-    if (!body || !body.trim().startsWith(settings.prefix)) return;
+    const trimmedBody = body.trim();
+    if (!trimmedBody) return;
+
+    const senderRaw = (msg.key.participant || remoteJid).split('@')[0].split(':')[0];
+    const senderName = msg.pushName || `+${senderRaw}`;
+
+    // Plain comma-separated track number reply for an active Spotify album scan
+    if (!trimmedBody.startsWith(settings.prefix)) {
+      if (!/^\d{1,3}(?:\s*,\s*\d{1,3})*$/.test(trimmedBody)) return;
+      const sessionKey = this.getSpotifySessionKey(remoteJid, senderRaw);
+      const activeAlbum = this.getActiveSpotifyAlbumSession(sessionKey);
+      if (!activeAlbum) return;
+
+      if (isFromMe) {
+        if (!settings.replySelf) return;
+      } else {
+        if (!settings.replyOthers) return;
+        if (isGroup && !settings.replyInGroups) return;
+        if (!isGroup && !settings.replyInPrivate) return;
+      }
+
+      const spCmd = sqliteStore
+        .listCommands()
+        .find((c) => c.enabled && c.type === 'system' && c.trigger.toLowerCase() === 'sp');
+      if (!spCmd) return;
+
+      await this.downloadAndSendSpotifyAlbumSelection(
+        sock,
+        msg,
+        remoteJid,
+        spCmd,
+        `${settings.prefix}sp (selección)`,
+        senderName,
+        senderRaw,
+        sessionKey,
+        activeAlbum,
+        trimmedBody
+      );
+      return;
+    }
 
     const matched = this.matchCommand(body);
     if (!matched) return;
@@ -2014,9 +2473,6 @@ class BotManager {
       if (isGroup && !settings.replyInGroups) return;
       if (!isGroup && !settings.replyInPrivate) return;
     }
-
-    const senderRaw = (msg.key.participant || remoteJid).split('@')[0].split(':')[0];
-    const senderName = msg.pushName || `+${senderRaw}`;
 
     if (isPermissionsCmd) {
       const start = performance.now();
@@ -2068,6 +2524,11 @@ class BotManager {
 
     if (matched.cmd.type === 'system' && (triggerKey === 'fb' || triggerKey === 'fba')) {
       await this.handleFacebookWhatsAppCommand(sock, msg, remoteJid, matched, senderName, senderRaw);
+      return;
+    }
+
+    if (matched.cmd.type === 'system' && triggerKey === 'sp') {
+      await this.handleSpotifyWhatsAppCommand(sock, msg, remoteJid, matched, senderName, senderRaw);
       return;
     }
 
@@ -2438,6 +2899,58 @@ class BotManager {
           matched: true,
           command: `${settings.prefix}${matched.invokedTrigger}`,
           output: `Error validando enlace de Facebook: ${err?.message || 'desconocido'}`,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      }
+    }
+
+    if (matched.cmd.type === 'system' && triggerKey === 'sp') {
+      const query = matched.args.trim();
+      const lower = query.toLowerCase();
+      if (!query || lower === 'lista' || lower === 'list' || lower === 'cancelar' || lower === 'cancel' || /^\d{1,3}(?:\s*,\s*\d{1,3})*$/.test(query)) {
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output:
+            lower === 'cancelar' || lower === 'cancel' || lower === 'lista' || lower === 'list' || /^\d/.test(query)
+              ? 'La selección interactiva de álbumes solo funciona en un chat real de WhatsApp tras escanear un enlace /album/.'
+              : this.renderCommandResponse(matched.cmd, {
+                  senderName: 'Administrador Panel',
+                  args: '',
+                  latencyMs: 1,
+                }),
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      }
+      try {
+        const meta = await resolveSpotifyMeta(query);
+        if (meta.kind === 'album') {
+          return {
+            matched: true,
+            command: `${settings.prefix}${matched.invokedTrigger}`,
+            output: formatSpotifyAlbumList(meta, settings.prefix),
+            latencyMs: Math.max(1, Math.round(performance.now() - start)),
+          };
+        }
+        const matchedYt = await findYouTubeMatchForSpotifyTrack(meta.track).catch(() => null);
+        const output =
+          `Spotify resuelto correctamente:\n` +
+          `• Canción: ${meta.track.title}\n` +
+          `• Artista: ${meta.track.artists}\n` +
+          `• Duración: ${formatSpotifyDuration(meta.track.durationSeconds)}\n` +
+          `• Audio coincidente: ${matchedYt ? `${matchedYt.title} — ${matchedYt.author} (${formatSpotifyDuration(matchedYt.durationSeconds)})` : 'Se resolverá al descargar'}\n` +
+          `• Formato WhatsApp: Nota de Voz PTT (OGG Opus + waveform)`;
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output,
+          latencyMs: Math.max(1, Math.round(performance.now() - start)),
+        };
+      } catch (err: any) {
+        return {
+          matched: true,
+          command: `${settings.prefix}${matched.invokedTrigger}`,
+          output: `Error validando enlace de Spotify: ${err?.message || 'desconocido'}`,
           latencyMs: Math.max(1, Math.round(performance.now() - start)),
         };
       }

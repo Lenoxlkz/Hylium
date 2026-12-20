@@ -358,6 +358,14 @@ class LocalSqliteStore {
         response: 'Uso: {prefijo}fba <enlace de Facebook>',
       },
       {
+        id: 'sys-sp',
+        trigger: 'sp',
+        category: 'descargas',
+        matchMode: 'prefix',
+        description: 'Descarga canciones de Spotify o escanea álbumes para elegir por número (máx. 10 por tanda, alias: spotify, spdl, spalbum).',
+        response: 'Uso: {prefijo}sp <enlace track o album de Spotify> | {prefijo}sp <1, 3, 5> | {prefijo}sp lista | {prefijo}sp cancelar',
+      },
+      {
         id: 'sys-permisos',
         trigger: 'permisos',
         category: 'moderacion',

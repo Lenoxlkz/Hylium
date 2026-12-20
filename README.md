@@ -40,8 +40,11 @@ Todas las descargas respetan los formatos nativos de WhatsApp:
 | **Instagram** | `!iga <url>` | `!igaudio`, `!igvoz`, `!instaa`, `!instaaudio`, `!reelaudio` | Extrae el audio de reels/videos como Nota de Voz (PTT). Con cookies también accede a la música de fondo en posts de fotos y carruseles con clips mudos. |
 | **Facebook** | `!fb <url>` | `!facebook`, `!fbv`, `!fbdl`, `!fbimg`, `!fbfoto`, `!fbfotos`, `!fbreel` | Fotos, videos, reels y publicaciones con varias fotos (soporta enlaces `/share/...`) en carrusel horizontal. |
 | **Facebook** | `!fba <url>` | `!fbaudio`, `!fbvoz`, `!facebooka` | Extrae el audio de reels/videos y posts de fotos con música como Nota de Voz (PTT). |
+| **Spotify** | `!sp <url o números>` | `!spotify`, `!spdl`, `!spalbum`, `!spaudio` | Descarga canciones (`/track/...`) como Nota de Voz (PTT) o escanea álbumes (`/album/...`) para elegir canciones por número separadas por comas (máx. 10 por tanda). |
 
 > **Nota sobre Instagram:** las publicaciones y reels públicos funcionan sin cookies. Sin embargo, cuando una publicación `/p/` (carrusel de fotos o videos) usa música de fondo de Instagram, la vista pública no incluye esa pista de audio. Al configurar `IG_COOKIES_B64`, el bot puede extraerla en `!iga` e incrustarla automáticamente en los videos mudos de un carrusel en `!ig`.
+>
+> **Nota sobre Spotify:** los datos de canciones, portadas y listas de álbumes se leen directamente desde Spotify (sin claves ni cookies), pero como los flujos de Spotify tienen DRM, el audio se busca y descarga en su versión oficial coincidente desde YouTube / YouTube Music (aprovechando `YT_COOKIES_B64` si está configurado). En un álbum escaneado puedes responder directo con números separados por comas (ej. `1, 3, 5` o `!sp 1, 3, 5`, hasta 10 seguidas), usar `!sp lista` para volver a ver el índice o `!sp cancelar` para cerrarlo.
 
 ### Panel web (4 pestañas)
 1. **Vincular:** selector de país, validación de número internacional y solicitud del Pairing Code en tiempo real.
