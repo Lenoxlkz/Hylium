@@ -85,6 +85,8 @@ interface ResolvedFBPost {
   meta: FacebookMeta;
   items: ResolvedFBMediaSpec[];
   musicUrl?: string;
+  musicFallbackUrl?: string;
+  audioDiag?: string;
   engine: 'fb-ssr' | 'fb-og';
 }
 
@@ -182,7 +184,7 @@ function extractPostIdFromUrl(urlStr: string): string | undefined {
       /\/reel\/(\d{6,})/i,
       /\/reels\/(\d{6,})/i,
       /\/videos\/(?:[^/]+\/)?(\d{6,})/i,
-      /\/posts\/(pfbid[A-Za-z0-9]+|\d{6,})/i,
+      /\/posts\/(?:[^/]+\/)?(pfbid[A-Za-z0-9]+|\d{6,})/i,
       /\/photos\/[^/]+\/(\d{6,})/i,
     ];
     for (const pat of patterns) {
@@ -329,20 +331,36 @@ function extractMetaTag(html: string, property: string): string | undefined {
   return m2?.[1] ? decodeHtmlEntities(m2[1]).trim() : undefined;
 }
 
+const FB_CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
 async function fetchFacebookPageWithRedirects(
   initialUrl: string,
-  cookies: ParsedCookieInfo
+  cookies: ParsedCookieInfo,
+  mode: 'curl' | 'chrome' = 'curl'
 ): Promise<{ finalUrl: string; html: string }> {
   let current = initialUrl;
   for (let hop = 0; hop < 6; hop++) {
     if (!isAllowedFbHost(current)) {
       throw new Error('Redirección fuera de los dominios oficiales de Facebook.');
     }
-    const headers: Record<string, string> = {
-      'User-Agent': FB_SSR_UA,
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
-    };
+    const headers: Record<string, string> =
+      mode === 'chrome'
+        ? {
+            'User-Agent': FB_CHROME_UA,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
+            'Sec-Fetch-Dest': 'document',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'none',
+            'Sec-Fetch-User': '?1',
+            'Upgrade-Insecure-Requests': '1',
+          }
+        : {
+            'User-Agent': FB_SSR_UA,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
+          };
     if (cookies.header) {
       headers.Cookie = cookies.header;
     }
@@ -400,14 +418,88 @@ function normalizeFbMediaUrl(raw: unknown): string | undefined {
   return decoded;
 }
 
+function extractFbDashAudioUrl(manifest: unknown): string | undefined {
+  if (typeof manifest !== 'string' || !manifest.includes('contentType="audio"')) {
+    return undefined;
+  }
+  const setMatch = manifest.match(/<AdaptationSet[^>]*contentType="audio"[\s\S]*?<\/AdaptationSet>/i);
+  if (!setMatch) return undefined;
+  const baseMatch = setMatch[0].match(/<BaseURL>([^<]+)<\/BaseURL>/i);
+  if (!baseMatch?.[1]) return undefined;
+  return normalizeFbMediaUrl(baseMatch[1]);
+}
+
+function collectAudioCandidatesFromNode(root: any): {
+  urls: string[];
+  hasStoryMeta: boolean;
+  hasPostMusic: boolean;
+  hasAudioEnc: boolean;
+  hasDashAudio: boolean;
+} {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  let hasStoryMeta = false;
+  let hasPostMusic = false;
+  let hasAudioEnc = false;
+  let hasDashAudio = false;
+
+  const pushUrl = (raw: unknown) => {
+    const normalized = normalizeFbMediaUrl(raw);
+    if (normalized && !seen.has(normalized)) {
+      seen.add(normalized);
+      urls.push(normalized);
+    }
+  };
+
+  const walk = (node: any, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 40) return;
+    if (Array.isArray(node)) {
+      for (const el of node) walk(el, depth + 1);
+      return;
+    }
+    if (node.story_media_metadata && typeof node.story_media_metadata === 'object') {
+      hasStoryMeta = true;
+      pushUrl(node.story_media_metadata.audio_url);
+    }
+    if (typeof node.audio_url === 'string') {
+      pushUrl(node.audio_url);
+    }
+    if (node.post_level_music_info && typeof node.post_level_music_info === 'object') {
+      hasPostMusic = true;
+      const asset = node.post_level_music_info.audio_asset;
+      if (asset && typeof asset === 'object') {
+        if (Array.isArray(asset.audio_encodings) && asset.audio_encodings.length > 0) {
+          hasAudioEnc = true;
+          for (const enc of asset.audio_encodings) {
+            pushUrl(enc?.url);
+          }
+        }
+        const dashUrl = extractFbDashAudioUrl(asset.dash_manifest);
+        if (dashUrl) {
+          hasDashAudio = true;
+          pushUrl(dashUrl);
+        }
+      }
+    }
+    for (const [key, val] of Object.entries(node)) {
+      if (key === 'feedback' || key === 'comment_list_renderer') continue;
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+  walk(root, 0);
+
+  return { urls, hasStoryMeta, hasPostMusic, hasAudioEnc, hasDashAudio };
+}
+
 function extractMediaItemsFromStoryNode(storyNode: any): {
   items: ResolvedFBMediaSpec[];
   musicUrl?: string;
+  musicFallbackUrl?: string;
+  audioDiag: string;
 } {
   const items: ResolvedFBMediaSpec[] = [];
   const seenIds = new Set<string>();
   const seenUrls = new Set<string>();
-  let musicUrl: string | undefined;
 
   const pushVideo = (med: any) => {
     const lf = med?.videoDeliveryLegacyFields || med;
@@ -487,10 +579,6 @@ function extractMediaItemsFromStoryNode(storyNode: any): {
       return;
     }
 
-    if (!musicUrl && typeof node.audio_url === 'string') {
-      musicUrl = normalizeFbMediaUrl(node.audio_url);
-    }
-
     if (Array.isArray(node.all_subattachments?.nodes) && node.all_subattachments.nodes.length > 0) {
       for (const sub of node.all_subattachments.nodes) {
         inspectMediaObj(sub?.media);
@@ -508,28 +596,16 @@ function extractMediaItemsFromStoryNode(storyNode: any): {
     }
   };
 
-  // Scope strictly to attachments (and scan root separately for audio_url)
+  // Scope strictly to attachments (and scan root separately for story_media_metadata / post_level_music_info)
   if (Array.isArray(storyNode?.attachments)) {
     walk(storyNode.attachments, 0);
   }
-  const scanAudioOnly = (node: any, depth = 0) => {
-    if (!node || typeof node !== 'object' || musicUrl || depth > 35) return;
-    if (Array.isArray(node)) {
-      for (const el of node) scanAudioOnly(el, depth + 1);
-      return;
-    }
-    if (typeof node.audio_url === 'string') {
-      musicUrl = normalizeFbMediaUrl(node.audio_url);
-      return;
-    }
-    for (const [key, val] of Object.entries(node)) {
-      if (key === 'feedback' || key === 'comment_list_renderer') continue;
-      if (val && typeof val === 'object') scanAudioOnly(val, depth + 1);
-    }
-  };
-  if (!musicUrl) scanAudioOnly(storyNode, 0);
+  const audioInfo = collectAudioCandidatesFromNode(storyNode);
+  const musicUrl = audioInfo.urls[0];
+  const musicFallbackUrl = audioInfo.urls[1];
+  const audioDiag = `storyMeta=${audioInfo.hasStoryMeta} postMusic=${audioInfo.hasPostMusic} audioEnc=${audioInfo.hasAudioEnc} dashAudio=${audioInfo.hasDashAudio}`;
 
-  return { items, musicUrl };
+  return { items, musicUrl, musicFallbackUrl, audioDiag };
 }
 
 function findTargetReelContext(json: any, targetId?: string): any | null {
@@ -618,10 +694,13 @@ function findTargetVideoObject(json: any, targetId?: string): any | null {
   return walk(json, 0) || fallback;
 }
 
-async function resolveFacebookPost(rawInput: string): Promise<ResolvedFBPost> {
+async function resolveFacebookPost(
+  rawInput: string,
+  fetchMode: 'curl' | 'chrome' = 'curl'
+): Promise<ResolvedFBPost> {
   const { url: initialUrl, hintId } = extractFacebookUrl(rawInput);
   const cookies = loadFacebookCookies();
-  const { finalUrl, html } = await fetchFacebookPageWithRedirects(initialUrl, cookies);
+  const { finalUrl, html } = await fetchFacebookPageWithRedirects(initialUrl, cookies, fetchMode);
   const targetId = extractPostIdFromUrl(finalUrl) || hintId;
 
   const ogTitle = extractMetaTag(html, 'og:title');
@@ -716,6 +795,8 @@ async function resolveFacebookPost(rawInput: string): Promise<ResolvedFBPost> {
             },
             items: extracted.items,
             musicUrl: extracted.musicUrl,
+            musicFallbackUrl: extracted.musicFallbackUrl,
+            audioDiag: `${extracted.audioDiag} htmlLen=${html.length} mode=${fetchMode} cookies=${cookies.source}`,
             engine: 'fb-ssr',
           };
         }
@@ -794,6 +875,8 @@ async function resolveFacebookPost(rawInput: string): Promise<ResolvedFBPost> {
         },
         items: extracted.items,
         musicUrl: extracted.musicUrl,
+        musicFallbackUrl: extracted.musicFallbackUrl,
+        audioDiag: `${extracted.audioDiag} htmlLen=${html.length} mode=${fetchMode} cookies=${cookies.source}`,
         engine: 'fb-ssr',
       };
     }
@@ -813,6 +896,7 @@ async function resolveFacebookPost(rawInput: string): Promise<ResolvedFBPost> {
         durationSeconds: 0,
       },
       items: [{ id: targetId || 'og-photo', type: 'image', url: ogImage, width: 0, height: 0, durationSeconds: 0 }],
+      audioDiag: `engine=fb-og htmlLen=${html.length} mode=${fetchMode} hasNodeV2=${html.includes('node_v2')} hasAudioUrl=${html.includes('audio_url')} hasPostMusic=${html.includes('post_level_music_info')} targetId=${targetId || 'none'} cookies=${cookies.source}`,
       engine: 'fb-og',
     };
   }
@@ -999,7 +1083,17 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
   let lastError = 'No se pudo obtener la publicación de Facebook.';
 
   try {
-    resolved = await resolveFacebookPost(target.url);
+    resolved = await resolveFacebookPost(target.url, 'curl');
+    if (resolved.engine === 'fb-og') {
+      try {
+        const chromeResolved = await resolveFacebookPost(target.url, 'chrome');
+        if (chromeResolved.engine === 'fb-ssr' && chromeResolved.items.length >= resolved.items.length) {
+          resolved = chromeResolved;
+        }
+      } catch {
+        // Keep fb-og fallback
+      }
+    }
   } catch (err: any) {
     lastError = err?.message || lastError;
     console.warn('[Facebook] resolve fallo:', lastError);
@@ -1178,24 +1272,54 @@ export async function downloadFacebookVoiceNote(rawInput: string): Promise<Downl
     let lastError = 'No se pudo obtener una pista de audio en esta publicación de Facebook.';
 
     try {
-      const resolved = await resolveFacebookPost(target.url);
+      let resolved = await resolveFacebookPost(target.url, 'curl');
+      if (!resolved.musicUrl && !resolved.items.some((x) => x.type === 'video')) {
+        try {
+          const chromeResolved = await resolveFacebookPost(target.url, 'chrome');
+          if (chromeResolved.musicUrl || chromeResolved.items.some((x) => x.type === 'video')) {
+            resolved = chromeResolved;
+          } else {
+            resolved.audioDiag = `${resolved.audioDiag || ''} | chrome: ${chromeResolved.audioDiag || 'none'}`;
+          }
+        } catch (chromeErr: any) {
+          console.warn('[Facebook] reintento chrome para audio fallo:', chromeErr?.message || chromeErr);
+        }
+      }
+
       meta = resolved.meta;
       engine = 'fb-ssr';
       const firstVideo = resolved.items.find((x) => x.type === 'video');
       const sourceUrl = resolved.musicUrl || firstVideo?.url;
+      const fallbackUrl = resolved.musicUrl ? resolved.musicFallbackUrl : firstVideo?.fallbackUrl;
       if (!sourceUrl) {
+        console.warn(
+          `[Facebook] sin pista de audio en post=${meta.postId} items=${resolved.items.length} ${resolved.audioDiag || ''}`
+        );
         throw new Error(
-          'Esta publicación de Facebook no contiene video ni pista de audio disponible.'
+          'Facebook no expuso la pista de audio en la vista pública de esta publicación. Si tiene música de fondo, configura FB_COOKIES_B64.'
         );
       }
       if (firstVideo && firstVideo.durationSeconds > MAX_AUDIO_SECONDS && !resolved.musicUrl) {
         throw new Error(`El audio supera el límite de ${Math.round(MAX_AUDIO_SECONDS / 60)} minutos.`);
       }
-      const downloaded = await downloadFbBuffer(
-        sourceUrl,
-        resolved.musicUrl ? 'audio' : 'video',
-        MAX_MEDIA_BYTES
-      );
+      let downloaded: { buffer: Buffer; mimetype: string };
+      try {
+        downloaded = await downloadFbBuffer(
+          sourceUrl,
+          resolved.musicUrl ? 'audio' : 'video',
+          MAX_MEDIA_BYTES
+        );
+      } catch (dlErr) {
+        if (fallbackUrl) {
+          downloaded = await downloadFbBuffer(
+            fallbackUrl,
+            resolved.musicUrl ? 'audio' : 'video',
+            MAX_MEDIA_BYTES
+          );
+        } else {
+          throw dlErr;
+        }
+      }
       sourcePath = path.join(jobDir, resolved.musicUrl ? 'fb-audio.mp4' : 'fb-raw.mp4');
       fs.writeFileSync(sourcePath, downloaded.buffer);
     } catch (err: any) {
