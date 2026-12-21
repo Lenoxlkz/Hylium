@@ -633,21 +633,26 @@ export function formatSpotifySearchList(
   const sourceLabel =
     source === 'spotify-api'
       ? 'Catálogo Spotify (con cookies)'
-      : 'Catálogo público de respaldo (sin cookies de Spotify)';
+      : 'Catálogo público de respaldo';
   const header =
-    `🔎 *Resultados para:* ${query}\n` +
-    `📡 ${sourceLabel}\n\n`;
-  const lines = tracks.map(
-    (t) =>
-      `${t.index}. ${t.title} — ${t.artists}` +
-      (t.durationSeconds > 0 ? ` (${formatSpotifyDuration(t.durationSeconds)})` : '')
-  );
+    `✦ *Resultados de búsqueda*\n` +
+    `│ Consulta: *${query}*\n` +
+    `│ Fuente: ${sourceLabel}\n` +
+    `│ Encontradas: \`${tracks.length}\`\n` +
+    `──────────────\n`;
+  const lines = tracks.map((t) => {
+    const dur = t.durationSeconds > 0 ? formatSpotifyDuration(t.durationSeconds) : '';
+    return (
+      `▸ *${t.index}.* ${t.title}\n` +
+      `↳ ${t.artists}${dur ? ` · \`${dur}\`` : ''}`
+    );
+  });
   const footer =
-    `\n\nResponde con los números separados por comas (máx. ${SPOTIFY_MAX_ALBUM_BATCH}):\n` +
-    `• Ejemplo: *1*  o  *1, 3*  o  *${prefix}sp 1, 3*\n` +
-    `• Buscar un álbum: *${prefix}sp album <nombre>*\n` +
-    `• Ver lista de nuevo: *${prefix}sp lista*\n` +
-    `• Cancelar selección: *${prefix}sp cancelar*`;
+    `\n──────────────\n` +
+    `📥 _Responde con números separados por comas (máx. ${SPOTIFY_MAX_ALBUM_BATCH}):_\n` +
+    `• \`1\`  o  \`1, 3\`  o  \`${prefix}sp 1, 3\`\n` +
+    `↳ Álbum: \`${prefix}sp album <nombre>\`\n` +
+    `↳ Lista: \`${prefix}sp lista\` · Cerrar: \`${prefix}sp cancelar\``;
   return header + lines.join('\n') + footer;
 }
 
@@ -672,21 +677,25 @@ export function formatSpotifyAlbumList(album: SpotifyAlbumMeta, prefix: string):
   const year = album.releaseDate ? ` (${album.releaseDate.slice(0, 4)})` : '';
   const header =
     `🎵 *${album.title}*${year}\n` +
-    `👤 ${album.artists}\n` +
-    `📀 ${album.totalTracks} ${album.totalTracks === 1 ? 'canción' : 'canciones'} encontradas\n\n`;
+    `│ Artista: ${album.artists}\n` +
+    `│ Canciones: \`${album.totalTracks}\`\n` +
+    `──────────────\n`;
 
-  const lines = album.tracks.map(
-    (t) =>
-      `${t.index}. ${t.title} — ${t.artists}` +
-      (t.durationSeconds > 0 ? ` (${formatSpotifyDuration(t.durationSeconds)})` : '')
-  );
+  const lines = album.tracks.map((t) => {
+    const dur = t.durationSeconds > 0 ? formatSpotifyDuration(t.durationSeconds) : '';
+    return (
+      `▸ *${t.index}.* ${t.title}` +
+      (dur ? ` · \`${dur}\`` : '') +
+      (t.artists && t.artists !== album.artists ? `\n↳ _${t.artists}_` : '')
+    );
+  });
 
   // Keep WhatsApp message comfortably readable (< 3800 chars)
   const bodyLines: string[] = [];
   let charCount = header.length;
   let omitted = 0;
   for (const line of lines) {
-    if (charCount + line.length + 1 > 3400) {
+    if (charCount + line.length + 1 > 3250) {
       omitted++;
       continue;
     }
@@ -694,13 +703,13 @@ export function formatSpotifyAlbumList(album: SpotifyAlbumMeta, prefix: string):
     charCount += line.length + 1;
   }
   const omittedNote =
-    omitted > 0 ? `\n_(+${omitted} canciones adicionales disponibles por número)_` : '';
+    omitted > 0 ? `\n↳ _+${omitted} canciones adicionales disponibles por número_` : '';
 
   const footer =
-    `\n\nResponde con los números separados por comas (máx. ${SPOTIFY_MAX_ALBUM_BATCH}):\n` +
-    `• Ejemplo: *1, 3, 5*  o  *${prefix}sp 1, 3, 5*\n` +
-    `• Ver lista de nuevo: *${prefix}sp lista*\n` +
-    `• Cancelar selección: *${prefix}sp cancelar*`;
+    `\n──────────────\n` +
+    `📥 _Responde con números separados por comas (máx. ${SPOTIFY_MAX_ALBUM_BATCH}):_\n` +
+    `• \`1, 3, 5\`  o  \`${prefix}sp 1, 3, 5\`\n` +
+    `↳ Ver lista: \`${prefix}sp lista\` · Cerrar: \`${prefix}sp cancelar\``;
 
   return header + bodyLines.join('\n') + omittedNote + footer;
 }

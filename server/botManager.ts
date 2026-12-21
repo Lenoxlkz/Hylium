@@ -888,13 +888,33 @@ class BotManager {
       .sort((a, b) => a.trigger.localeCompare(b.trigger));
 
     const categoryTitles: Record<string, string> = {
-      perfil: 'Perfil',
-      bot: 'Bot',
-      descargas: 'Descargas & YouTube',
-      utilidades: 'Utilidades',
-      moderacion: 'Moderación',
-      general: 'General',
+      perfil: '▸ *Perfil y bienvenida*',
+      bot: '▸ *Estado del bot*',
+      descargas: '▸ *Descargas multimedia*',
+      utilidades: '▸ *Utilidades*',
+      moderacion: '▸ *Moderación y permisos*',
+      general: '▸ *General*',
     };
+    const categoryOrder = ['perfil', 'bot', 'descargas', 'utilidades', 'moderacion', 'general'];
+
+    const downloadMeta: Record<string, { icon: string; group: string; usage: string; aliases?: string }> = {
+      yt: { icon: '🎬', group: 'YouTube', usage: '<texto>', aliases: 'ytsearch, buscar' },
+      ytv: { icon: '🎬', group: 'YouTube', usage: '<url|texto>', aliases: 'video, ytmp4, mp4' },
+      yta: { icon: '🎵', group: 'YouTube', usage: '<url|texto>', aliases: 'audio, voz, ptt, ytmp3' },
+      play: { icon: '🎵', group: 'YouTube', usage: '<nombre>' },
+      tt: { icon: '🎬', group: 'TikTok', usage: '<url>', aliases: 'tiktok, ttv, ttfotos' },
+      tta: { icon: '🎵', group: 'TikTok', usage: '<url>', aliases: 'ttaudio, tiktoka, ttvoz' },
+      x: { icon: '📦', group: 'X (Twitter)', usage: '<url>', aliases: 'tw, twitter, xv, xfotos' },
+      xa: { icon: '🎵', group: 'X (Twitter)', usage: '<url>', aliases: 'xaudio, xvoz, twa' },
+      ig: { icon: '📦', group: 'Instagram', usage: '<url>', aliases: 'instagram, insta, reel, igfotos' },
+      iga: { icon: '🎵', group: 'Instagram', usage: '<url>', aliases: 'igaudio, igvoz, reelaudio' },
+      fb: { icon: '📦', group: 'Facebook', usage: '<url>', aliases: 'facebook, fbv, fbfotos, fbreel' },
+      fba: { icon: '🎵', group: 'Facebook', usage: '<url>', aliases: 'fbaudio, fbvoz, facebooka' },
+      sp: { icon: '🎵', group: 'Spotify', usage: '<url|búsqueda|1,3>', aliases: 'spotify, spdl, spalbum' },
+      pin: { icon: '🖼️', group: 'Pinterest', usage: '<url|búsqueda>', aliases: 'pinterest, pindl, pinsearch' },
+    };
+    const downloadGroupOrder = ['YouTube', 'TikTok', 'X (Twitter)', 'Instagram', 'Facebook', 'Spotify', 'Pinterest'];
+
     const grouped = new Map<string, BotCommandRecord[]>();
     for (const c of enabledCommands) {
       const cat = c.category || 'general';
@@ -902,16 +922,73 @@ class BotManager {
       arr.push(c);
       grouped.set(cat, arr);
     }
-    const commandListText = Array.from(grouped.entries())
-      .map(([cat, list]) => {
-        const title = categoryTitles[cat] || cat;
+
+    const sortedCategories = Array.from(grouped.keys()).sort((a, b) => {
+      const ia = categoryOrder.indexOf(a);
+      const ib = categoryOrder.indexOf(b);
+      if (ia === -1 && ib === -1) return a.localeCompare(b);
+      if (ia === -1) return 1;
+      if (ib === -1) return -1;
+      return ia - ib;
+    });
+
+    const commandListText = sortedCategories
+      .map((cat) => {
+        const list = grouped.get(cat) || [];
+        const header = categoryTitles[cat] || `▸ *${cat}*`;
+
+        if (cat === 'descargas') {
+          const byPlatform = new Map<string, BotCommandRecord[]>();
+          const extras: BotCommandRecord[] = [];
+          for (const c of list) {
+            const meta = downloadMeta[c.trigger.toLowerCase()];
+            if (meta) {
+              const bucket = byPlatform.get(meta.group) || [];
+              bucket.push(c);
+              byPlatform.set(meta.group, bucket);
+            } else {
+              extras.push(c);
+            }
+          }
+
+          const sections: string[] = [];
+          const platforms = Array.from(byPlatform.keys()).sort(
+            (a, b) => downloadGroupOrder.indexOf(a) - downloadGroupOrder.indexOf(b)
+          );
+          for (const platform of platforms) {
+            const pCmds = (byPlatform.get(platform) || []).sort((a, b) => {
+              const order = ['yt', 'ytv', 'yta', 'play', 'tt', 'tta', 'x', 'xa', 'ig', 'iga', 'fb', 'fba', 'sp', 'pin'];
+              return order.indexOf(a.trigger.toLowerCase()) - order.indexOf(b.trigger.toLowerCase());
+            });
+            const lines = pCmds.map((c) => {
+              const meta = downloadMeta[c.trigger.toLowerCase()];
+              const desc = c.description ? c.description.split('{prefijo}').join(settings.prefix) : '';
+              const aliasLine = meta.aliases ? `\n↳ _alias:_ \`${meta.aliases.split(', ').join('`, `')}\`` : '';
+              return `${meta.icon} \`${settings.prefix}${c.trigger} ${meta.usage}\` — ${desc}${aliasLine}`;
+            });
+            sections.push(`*${platform}*\n${lines.join('\n')}`);
+          }
+          if (extras.length > 0) {
+            const extraLines = extras.map((c) => {
+              const desc = c.description ? c.description.split('{prefijo}').join(settings.prefix) : '';
+              return `• \`${settings.prefix}${c.trigger}\`${desc ? ` — ${desc}` : ''}`;
+            });
+            sections.push(`*Otros*\n${extraLines.join('\n')}`);
+          }
+          return `${header}\n${sections.join('\n\n')}`;
+        }
+
         const lines = list
           .map((c) => {
             const desc = c.description ? c.description.split('{prefijo}').join(settings.prefix) : '';
-            return `  • ${settings.prefix}${c.trigger}${desc ? ` — ${desc}` : ''}`;
+            const aliasNote =
+              c.trigger.toLowerCase() === 'permisos'
+                ? `\n↳ _alias:_ \`perms\`, \`publico\``
+                : '';
+            return `• \`${settings.prefix}${c.trigger}\`${desc ? ` — ${desc}` : ''}${aliasNote}`;
           })
           .join('\n');
-        return `[${title}]\n${lines}`;
+        return `${header}\n${lines}`;
       })
       .join('\n\n');
 
@@ -941,6 +1018,19 @@ class BotManager {
       output = output.split(token).join(val);
     }
     return output;
+  }
+
+  private formatBotError(invokedLabel: string, rawError: string): string {
+    const clean = (rawError || 'Error inesperado al procesar la solicitud.').trim();
+    const isWarning = /privad|cookies|sesi[oó]n|restringid|supera el l[ií]mite|tama[nñ]o|pesad|no expuso|no contiene|anti-bot|verificaci[oó]n|todav[ií]a estoy|pendiente|activa|fuera de rango|máx\./i.test(
+      clean
+    );
+    const icon = isWarning ? '⚠️' : '❌';
+    const headline = isWarning ? 'Atención' : 'No pude completar';
+    return (
+      `${icon} *${headline}* · \`${invokedLabel}\`\n` +
+      `│ ${clean.replace(/\n+/g, '\n│ ')}`
+    );
   }
 
   private trackSentMessage(sent: any): void {
@@ -1116,19 +1206,30 @@ class BotManager {
         if (results.length === 0) {
           const emptyMsg = await sock.sendMessage(
             remoteJid,
-            { text: `No encontré videos en YouTube para "${query}".` },
+            {
+              text:
+                `⚠️ *Sin resultados* · YouTube\n` +
+                `│ No encontré videos para _"${query}"_.`,
+            },
             { quoted: msg }
           );
           this.trackSentMessage(emptyMsg);
         } else {
           const lines = results.map(
             (v, idx) =>
-              `${idx + 1}. *${v.title}*\n   Duración: ${v.timestamp} · Canal: ${v.author}\n   ${v.url}`
+              `▸ *${idx + 1}.* ${v.title}\n` +
+              `↳ \`${v.timestamp}\` · ${v.author}\n` +
+              `↳ ${v.url}`
           );
           const reply =
-            `*Resultados de YouTube para:* "${query}"\n\n` +
+            `🎬 *Resultados de YouTube*\n` +
+            `│ Búsqueda: *${query}*\n` +
+            `│ Encontrados: \`${results.length}\`\n` +
+            `──────────────\n` +
             lines.join('\n\n') +
-            `\n\n• Video nativo: ${prefix}ytv <enlace>\n• Nota de voz: ${prefix}yta <enlace>`;
+            `\n──────────────\n` +
+            `• Video MP4: \`${prefix}ytv <enlace>\`\n` +
+            `• Nota de voz: \`${prefix}yta <enlace>\``;
           const sent = await sock.sendMessage(remoteJid, { text: reply }, { quoted: msg });
           this.trackSentMessage(sent);
         }
@@ -1153,9 +1254,11 @@ class BotManager {
       if (actionKey === 'ytv') {
         await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
         const media = await downloadYouTubeVideo(query);
+        const sizeMb = (media.buffer.length / (1024 * 1024)).toFixed(2);
         const caption =
-          `*${media.meta.title}*\n` +
-          `Canal: ${media.meta.author} · Duración: ${media.meta.timestamp}`;
+          `🎬 *${media.meta.title}*\n` +
+          `│ Canal: ${media.meta.author}\n` +
+          `│ Duración: \`${media.meta.timestamp}\` · Peso: \`${sizeMb} MB\``;
 
         const videoPayload = {
           video: media.buffer,
@@ -1174,7 +1277,6 @@ class BotManager {
         this.trackSentMessage(sent);
 
         const elapsedMs = Math.max(1, Math.round(performance.now() - start));
-        const sizeMb = (media.buffer.length / (1024 * 1024)).toFixed(2);
         this.lastLatencyMs = elapsedMs;
         sqliteStore.incrementCommandUsage(matched.cmd.id);
         sqliteStore.addLog({
@@ -1229,7 +1331,7 @@ class BotManager {
         .catch(() => {});
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { text: this.formatBotError(`${prefix}${matched.invokedTrigger}`, errorText) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);
@@ -1250,19 +1352,20 @@ class BotManager {
 
   private formatPermissionsSummary(prefix: string): string {
     const s = sqliteStore.getSettings();
-    const badge = (v: boolean) => (v ? 'ON ✅' : 'OFF ⛔');
+    const badge = (v: boolean) => (v ? '✅ `ON`' : '⚠️ `OFF`');
     return (
-      `*Permisos del Bot*\n` +
-      `• Responder a otros: *${badge(s.replyOthers)}*\n` +
-      `• Responder en grupos: *${badge(s.replyInGroups)}*\n` +
-      `• Responder en privados: *${badge(s.replyInPrivate)}*\n` +
-      `• Responder mensajes propios: *${badge(s.replySelf)}*\n\n` +
-      `*Comandos (solo propietario):*\n` +
-      `• ${prefix}permisos otros on/off\n` +
-      `• ${prefix}permisos grupos on/off\n` +
-      `• ${prefix}permisos privado on/off\n` +
-      `• ${prefix}permisos propios on/off\n` +
-      `• Atajo: ${prefix}publico on/off`
+      `✦ *Permisos del Bot*\n` +
+      `│ Otros usuarios: ${badge(s.replyOthers)}\n` +
+      `│ Grupos: ${badge(s.replyInGroups)}\n` +
+      `│ Chats privados: ${badge(s.replyInPrivate)}\n` +
+      `│ Mensajes propios: ${badge(s.replySelf)}\n` +
+      `──────────────\n` +
+      `▸ *Cambiar* _(solo propietario):_\n` +
+      `• \`${prefix}permisos otros on/off\`\n` +
+      `• \`${prefix}permisos grupos on/off\`\n` +
+      `• \`${prefix}permisos privado on/off\`\n` +
+      `• \`${prefix}permisos propios on/off\`\n` +
+      `↳ _Atajo público:_ \`${prefix}publico on/off\``
     );
   }
 
@@ -1288,7 +1391,10 @@ class BotManager {
 
     if (tokens.length < 2) {
       return {
-        text: `Formato: *${prefix}permisos <otros|grupos|privado|propios> <on|off>*\n\n${this.formatPermissionsSummary(prefix)}`,
+        text:
+          `⚠️ *Formato incompleto*\n` +
+          `│ Uso: \`${prefix}permisos <alcance> <on|off>\`\n\n` +
+          this.formatPermissionsSummary(prefix),
         changed: false,
       };
     }
@@ -1323,14 +1429,19 @@ class BotManager {
 
     if (!key || value === null) {
       return {
-        text: `Opción no válida. Usa: *${prefix}permisos <otros|grupos|privado|propios> <on|off>*`,
+        text:
+          `❌ *Opción no válida*\n` +
+          `│ Usa: \`${prefix}permisos <otros|grupos|privado|propios> <on|off>\``,
         changed: false,
       };
     }
 
     sqliteStore.updateSettings({ [key]: value });
     return {
-      text: `✅ *${labelMap[key]}*: *${value ? 'ON' : 'OFF'}*\n\n${this.formatPermissionsSummary(prefix)}`,
+      text:
+        `✅ *Permiso actualizado*\n` +
+        `│ ${labelMap[key]}: \`${value ? 'ON' : 'OFF'}\`\n\n` +
+        this.formatPermissionsSummary(prefix),
       changed: true,
     };
   }
@@ -1405,9 +1516,18 @@ class BotManager {
 
     // Single slide -> send directly as native WhatsApp video/GIF or image
     if (total === 1) {
+      const item = opts.items[0];
+      const typeIcon = item.mediaType === 'video' ? '🎬' : '🖼️';
+      const sizeMb = (item.buffer.length / (1024 * 1024)).toFixed(2);
+      const specs: string[] = [];
+      if (item.width && item.height) specs.push(`\`${item.width}×${item.height}\``);
+      if (item.seconds) specs.push(`\`${item.seconds}s\``);
+      specs.push(`\`${sizeMb} MB\``);
       await sendSingleSlide(
-        opts.items[0],
-        `*${cleanTitle}*\nAutor: ${opts.author} · ${opts.platform}`,
+        item,
+        `${typeIcon} *${cleanTitle}*\n` +
+          `│ Autor: ${opts.author} · _${opts.platform}_\n` +
+          `│ Info: ${specs.join(' · ')}`,
         msg
       );
       return 'media';
@@ -1431,10 +1551,13 @@ class BotManager {
         // A single-card trailing batch is sent cleanly as a regular video/image (carousels require >=2 cards)
         if (chunk.length === 1) {
           const single = chunk[0];
+          const icon = single.mediaType === 'video' ? '🎬' : '🖼️';
           const label = single.mediaType === 'video' ? 'Video' : 'Foto';
           await sendSingleSlide(
             single,
-            `${label} ${single.index}/${total} · *${cleanTitle}*\n${opts.author}`,
+            `${icon} *${cleanTitle}*\n` +
+              `│ ${opts.author} · _${opts.platform}_\n` +
+              `↳ ${label} \`${single.index}/${total}\``,
             msg
           );
           sentSlideCount += 1;
@@ -1452,8 +1575,11 @@ class BotManager {
         // the mandatory <biz><interactive type="native_flow"> stanza node automatically.
         const carouselPayload = {
           interactive: {
-            body: `*${cleanTitle}*\n${opts.author} · ${summaryNoun}${partLabel}`,
-            footer: `Desliza horizontalmente para ver más · ${opts.platform}`,
+            body:
+              `📦 *${cleanTitle}*\n` +
+              `│ ${opts.author} · _${opts.platform}_\n` +
+              `│ Contenido: ${summaryNoun}${partLabel}`,
+            footer: `▸ Desliza para ver más · ${opts.platform}`,
             carousel: {
               cardType: hscrollCardType,
               messageVersion: 1,
@@ -1461,11 +1587,11 @@ class BotManager {
                 header:
                   item.mediaType === 'video'
                     ? {
-                        title: `${item.isGif ? 'GIF' : 'Video'} ${item.index}/${total}`,
+                        title: `🎬 ${item.isGif ? 'GIF' : 'Video'} ${item.index}/${total}`,
                         video: item.buffer,
                       }
                     : {
-                        title: `Foto ${item.index}/${total}`,
+                        title: `🖼️ Foto ${item.index}/${total}`,
                         image: item.buffer,
                       },
                 body: cleanTitle || opts.author,
@@ -1501,11 +1627,14 @@ class BotManager {
     const remaining = opts.items.slice(sentSlideCount);
     for (let i = 0; i < remaining.length; i++) {
       const item = remaining[i];
+      const icon = item.mediaType === 'video' ? '🎬' : '🖼️';
       const label = item.mediaType === 'video' ? (item.isGif ? 'GIF' : 'Video') : 'Foto';
       const caption =
         sentSlideCount === 0 && i === 0
-          ? `*${cleanTitle}*\n${opts.author} · ${label} ${item.index}/${total}`
-          : `${label} ${item.index}/${total}`;
+          ? `${icon} *${cleanTitle}*\n` +
+            `│ ${opts.author} · _${opts.platform}_\n` +
+            `↳ ${label} \`${item.index}/${total}\``
+          : `${icon} ${label} \`${item.index}/${total}\``;
       await sendSingleSlide(item, caption, sentSlideCount === 0 && i === 0 ? msg : undefined);
     }
     console.log(`${tag} fallback archivos OK count=${remaining.length}`);
@@ -1623,7 +1752,7 @@ class BotManager {
         .catch(() => {});
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { text: this.formatBotError(`${prefix}${matched.invokedTrigger}`, errorText) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);
@@ -1738,7 +1867,7 @@ class BotManager {
         .catch(() => {});
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { text: this.formatBotError(`${prefix}${matched.invokedTrigger}`, errorText) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);
@@ -1846,7 +1975,12 @@ class BotManager {
     if (this.spotifyBusySessions.has(sessionKey)) {
       const sentBusy = await sock.sendMessage(
         remoteJid,
-        { text: 'Todavía estoy descargando tu tanda anterior de Spotify. Espera a que termine antes de pedir más.' },
+        {
+          text:
+            `⏳ *Descarga en curso*\n` +
+            `│ Todavía estoy procesando tu tanda anterior de Spotify.\n` +
+            `↳ _Espera a que termine antes de pedir más._`,
+        },
         { quoted: msg }
       );
       this.trackSentMessage(sentBusy);
@@ -1860,7 +1994,7 @@ class BotManager {
     } catch (err: any) {
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `${err?.message || 'Selección inválida.'}\nEjemplo: *1, 3, 5* (máx. ${SPOTIFY_MAX_ALBUM_BATCH}).` },
+        { text: this.formatBotError(`${prefix}sp`, `${err?.message || 'Selección inválida.'} Ejemplo: 1, 3, 5 (máx. ${SPOTIFY_MAX_ALBUM_BATCH}).`) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);
@@ -1872,8 +2006,9 @@ class BotManager {
         remoteJid,
         {
           text:
-            `Ninguno de esos números está en la lista (*1* a *${totalTracks}*).` +
-            `\nUsa *${prefix}sp lista* para volver a ver las canciones.`,
+            `⚠️ *Números fuera de rango*\n` +
+            `│ La lista va del \`1\` al \`${totalTracks}\`.\n` +
+            `↳ Ver de nuevo: \`${prefix}sp lista\``,
         },
         { quoted: msg }
       );
@@ -1896,15 +2031,17 @@ class BotManager {
     try {
       const notes: string[] = [];
       if (parsedSel.truncated) {
-        notes.push(`Se limitó a las primeras ${SPOTIFY_MAX_ALBUM_BATCH} canciones por tanda.`);
+        notes.push(`⚠️ Límite aplicado: primeras ${SPOTIFY_MAX_ALBUM_BATCH} pistas.`);
       }
       if (parsedSel.invalid.length > 0) {
-        notes.push(`Números fuera de rango omitidos: ${parsedSel.invalid.join(', ')}.`);
+        notes.push(`⚠️ Omitidas (fuera de rango): ${parsedSel.invalid.join(', ')}.`);
       }
 
       const queueText =
-        `🎧 Descargando *${parsedSel.selected.length}* ${parsedSel.selected.length === 1 ? 'canción' : 'canciones'} de *${session.title}* (una a la vez)...` +
-        (notes.length > 0 ? `\n_${notes.join(' ')}_` : '');
+        `📥 *Descargando tanda (${parsedSel.selected.length})*\n` +
+        `│ Lista: *${session.title}*\n` +
+        `│ Modo: _una pista a la vez (PTT)_` +
+        (notes.length > 0 ? `\n${notes.map((n) => `↳ _${n}_`).join('\n')}` : '');
       const sentQueue = await sock.sendMessage(remoteJid, { text: queueText }, { quoted: msg });
       this.trackSentMessage(sentQueue);
 
@@ -1915,24 +2052,30 @@ class BotManager {
       for (const trackNum of parsedSel.selected) {
         const track = session.tracks.find((t) => t.index === trackNum);
         if (!track) continue;
-        const durText = track.durationSeconds > 0 ? ` (${formatSpotifyDuration(track.durationSeconds)})` : '';
-        const header = `🎵 *${track.index}. ${track.title}* — ${track.artists}${durText}`;
+        const durText = track.durationSeconds > 0 ? ` · \`${formatSpotifyDuration(track.durationSeconds)}\`` : '';
+        const header =
+          `🎵 *${track.index}. ${track.title}*\n` +
+          `↳ ${track.artists}${durText}`;
         try {
           await this.sendSpotifyTrackVoiceNote(sock, msg, remoteJid, track, header);
           okCount++;
         } catch (err: any) {
-          failed.push(`${track.index}. ${track.title}: ${err?.message || 'error'}`);
+          failed.push(`▸ ${track.index}. ${track.title}\n  ↳ _${err?.message || 'error'}_`);
         }
       }
 
+      const summaryIcon = okCount === parsedSel.selected.length ? '✅' : okCount > 0 ? '⚠️' : '❌';
       const doneLines = [
-        `✅ Tanda terminada: *${okCount}/${parsedSel.selected.length}* enviadas de *${session.title}*.`,
+        `${summaryIcon} *Tanda finalizada*\n` +
+          `│ Lista: *${session.title}*\n` +
+          `│ Enviadas: \`${okCount}/${parsedSel.selected.length}\``,
       ];
       if (failed.length > 0) {
-        doneLines.push(`No pude descargar:\n${failed.map((f) => `• ${f}`).join('\n')}`);
+        doneLines.push(`⚠️ *No se pudieron descargar:*\n${failed.join('\n')}`);
       }
       doneLines.push(
-        `Puedes elegir otros números (ej. *2, 4*), ver *${prefix}sp lista*, buscar o escanear otro enlace o usar *${prefix}sp cancelar*.`
+        `▸ _Seguir eligiendo:_ \`2, 4\`\n` +
+        `↳ Ver lista: \`${prefix}sp lista\` · Cerrar: \`${prefix}sp cancelar\``
       );
       const sentDone = await sock.sendMessage(
         remoteJid,
@@ -1964,7 +2107,7 @@ class BotManager {
         .catch(() => {});
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `No pude completar la descarga de Spotify:\n${errorText}` },
+        { text: this.formatBotError(invokedLabel, errorText) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);
@@ -1998,15 +2141,11 @@ class BotManager {
     const invokedLabel = `${prefix}${matched.invokedTrigger}`;
 
     if (!rawArg) {
-      const usage =
-        `Uso de *${prefix}sp*:\n` +
-        `• Canción: *${prefix}sp <enlace de track>*\n` +
-        `• Escanear álbum: *${prefix}sp <enlace de album>*\n` +
-        `• Buscar canción: *${prefix}sp <nombre o artista>*\n` +
-        `• Buscar álbum: *${prefix}sp album <nombre del álbum>*\n` +
-        `• Elegir de la lista actual: *1, 3, 5* o *${prefix}sp 1, 3, 5* (máx. ${SPOTIFY_MAX_ALBUM_BATCH})\n` +
-        `• Estado de cookies: *${prefix}sp estado*\n` +
-        `• Ver lista / cerrar: *${prefix}sp lista* | *${prefix}sp cancelar*`;
+      const usage = this.renderCommandResponse(matched.cmd, {
+        senderName,
+        args: '',
+        latencyMs: this.lastLatencyMs ?? 1,
+      });
       const sent = await sock.sendMessage(remoteJid, { text: usage }, { quoted: msg });
       this.trackSentMessage(sent);
       return;
@@ -2017,11 +2156,11 @@ class BotManager {
     if (lowerArg === 'estado' || lowerArg === 'cookies' || lowerArg === 'status') {
       const cs = getSpotifyCookieStatus();
       const text =
-        `🎧 *Estado de Spotify*\n` +
-        `• Detector de cookies: ${cs.configured ? `✅ Detectadas (${cs.source})` : '⚪ Sin cookies (usando respaldo público)'}\n` +
-        `• Sesión \`sp_dc\`: ${cs.hasSpDc ? '✅ Presente' : '⚪ No detectada'}\n` +
-        `• Audio directo sin YouTube: No disponible (Spotify cifra sus streams con Widevine DRM)\n` +
-        `• Motor de audio: YouTube / YouTube Music (automático)`;
+        `✦ *Estado de Spotify*\n` +
+        `│ Cookies: ${cs.configured ? `✅ Detectadas (\`${cs.source}\`)` : '⚠️ Sin cookies (respaldo público)'}\n` +
+        `│ Sesión \`sp_dc\`: ${cs.hasSpDc ? '✅ Presente' : '⚠️ No detectada'}\n` +
+        `│ Audio directo: ❌ Bloqueado por Widevine DRM\n` +
+        `│ Motor de audio: 🎵 YouTube / YouTube Music`;
       const sent = await sock.sendMessage(remoteJid, { text }, { quoted: msg });
       this.trackSentMessage(sent);
       return;
@@ -2033,8 +2172,8 @@ class BotManager {
         remoteJid,
         {
           text: existed
-            ? 'Selección de Spotify cancelada.'
-            : 'No tienes ninguna lista de Spotify pendiente de selección.',
+            ? '✅ *Selección cerrada*\n│ Lista de Spotify descartada.'
+            : '⚠️ *Sin lista activa*\n│ No tienes ningún álbum o búsqueda pendiente.',
         },
         { quoted: msg }
       );
@@ -2047,7 +2186,11 @@ class BotManager {
       if (!active) {
         const sent = await sock.sendMessage(
           remoteJid,
-          { text: `No tienes ningún álbum o búsqueda activa. Envía *${prefix}sp <enlace o búsqueda>* primero.` },
+          {
+            text:
+              `⚠️ *Sin lista activa*\n` +
+              `│ Envía \`${prefix}sp <enlace o búsqueda>\` primero.`,
+          },
           { quoted: msg }
         );
         this.trackSentMessage(sent);
@@ -2072,7 +2215,11 @@ class BotManager {
       if (!active) {
         const sent = await sock.sendMessage(
           remoteJid,
-          { text: `No tienes ninguna lista activa. Envía *${prefix}sp <enlace o búsqueda>* primero.` },
+          {
+            text:
+              `⚠️ *Sin lista activa*\n` +
+              `│ Envía \`${prefix}sp <enlace o búsqueda>\` primero.`,
+          },
           { quoted: msg }
         );
         this.trackSentMessage(sent);
@@ -2212,11 +2359,11 @@ class BotManager {
 
       // Single track
       const track = meta.track;
-      const durText = track.durationSeconds > 0 ? ` (${formatSpotifyDuration(track.durationSeconds)})` : '';
+      const durText = track.durationSeconds > 0 ? ` · \`${formatSpotifyDuration(track.durationSeconds)}\`` : '';
       const header =
         `🎵 *${track.title}*\n` +
-        `👤 ${track.artists}${durText}\n` +
-        `_Preparando nota de voz..._`;
+        `│ Artista: ${track.artists}${durText}\n` +
+        `↳ _Preparando nota de voz (PTT)..._`;
       const coverBuf = await downloadSpotifyCover(track.coverUrl);
       const info = await this.sendSpotifyTrackVoiceNote(sock, msg, remoteJid, track, header, coverBuf);
 
@@ -2242,7 +2389,7 @@ class BotManager {
         .catch(() => {});
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `No pude completar *${invokedLabel}*:\n${errorText}` },
+        { text: this.formatBotError(invokedLabel, errorText) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);
@@ -2274,10 +2421,11 @@ class BotManager {
     const invokedLabel = `${prefix}${matched.invokedTrigger}`;
 
     if (!rawArg) {
-      const usage =
-        `Uso de *${prefix}pin*:\n` +
-        `• Descargar pin: *${prefix}pin <enlace de Pinterest o pin.it>*\n` +
-        `• Buscar imágenes: *${prefix}pin <texto a buscar>*`;
+      const usage = this.renderCommandResponse(matched.cmd, {
+        senderName,
+        args: '',
+        latencyMs: this.lastLatencyMs ?? 1,
+      });
       const sent = await sock.sendMessage(remoteJid, { text: usage }, { quoted: msg });
       this.trackSentMessage(sent);
       return;
@@ -2350,7 +2498,7 @@ class BotManager {
         .catch(() => {});
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `No pude completar *${invokedLabel}*:\n${errorText}` },
+        { text: this.formatBotError(invokedLabel, errorText) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);
@@ -2464,7 +2612,7 @@ class BotManager {
         .catch(() => {});
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { text: this.formatBotError(`${prefix}${matched.invokedTrigger}`, errorText) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);
@@ -2536,7 +2684,11 @@ class BotManager {
           return;
         }
 
-        const caption = `*${media.meta.title}*\nAutor: ${media.meta.author} · TikTok`;
+        const sizeMb = (media.buffer.length / (1024 * 1024)).toFixed(2);
+        const caption =
+          `🎬 *${media.meta.title}*\n` +
+          `│ Autor: ${media.meta.author} · _TikTok_\n` +
+          `│ Info: \`${sizeMb} MB\``;
 
         const videoPayload = {
           video: media.buffer,
@@ -2555,7 +2707,6 @@ class BotManager {
         this.trackSentMessage(sent);
 
         const elapsedMs = Math.max(1, Math.round(performance.now() - start));
-        const sizeMb = (media.buffer.length / (1024 * 1024)).toFixed(2);
         this.lastLatencyMs = elapsedMs;
         sqliteStore.incrementCommandUsage(matched.cmd.id);
         sqliteStore.addLog({
@@ -2610,7 +2761,7 @@ class BotManager {
         .catch(() => {});
       const sentErr = await sock.sendMessage(
         remoteJid,
-        { text: `No pude completar *${prefix}${matched.invokedTrigger}*:\n${errorText}` },
+        { text: this.formatBotError(`${prefix}${matched.invokedTrigger}`, errorText) },
         { quoted: msg }
       );
       this.trackSentMessage(sentErr);

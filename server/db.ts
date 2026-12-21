@@ -228,165 +228,240 @@ class LocalSqliteStore {
         id: 'sys-ping',
         trigger: 'ping',
         category: 'bot',
-        description: 'Mide la latencia en tiempo real del servidor y el socket de WhatsApp.',
-        response: 'Pong! Latencia actual: {latencia} ms | Hora servidor: {hora}',
+        description: 'Mide la latencia en tiempo real del servidor y WhatsApp.',
+        response:
+          '✦ *Pong* · Respuesta activa\n' +
+          '│ Latencia: `{latencia} ms`\n' +
+          '│ Hora: `{hora}`',
       },
       {
         id: 'sys-status',
         trigger: 'status',
         category: 'bot',
-        description: 'Muestra estado del servidor Android/Node, uso de RAM, SQLite y comandos procesados.',
+        description: 'Estado del servidor, uso de RAM, SQLite y tiempo activo.',
         response:
-          'Estado de {bot}\n• Estado: Activo Online\n• Latencia: {latencia} ms\n• Tiempo activo: {uptime}\n• Memoria Node: {ram}\n• Entorno: {entorno}',
+          '✦ *Estado de {bot}*\n' +
+          '│ ✅ En línea y operativo\n' +
+          '│ Latencia: `{latencia} ms`\n' +
+          '│ Actividad: `{uptime}`\n' +
+          '│ Memoria RAM: `{ram}`\n' +
+          '│ Entorno: `{entorno}`',
       },
       {
         id: 'sys-uptime',
         trigger: 'uptime',
         category: 'bot',
-        description: 'Muestra cuánto tiempo lleva encendido el bot sin interrupciones.',
-        response: 'Tiempo de actividad continuo: {uptime} (SQLite local activo)',
+        description: 'Tiempo encendido sin interrupciones.',
+        response:
+          '✦ *Actividad continua*\n' +
+          '│ Tiempo activo: `{uptime}`\n' +
+          '│ Base local: SQLite operativa ✅',
       },
       {
         id: 'sys-ayuda',
         trigger: 'ayuda',
         category: 'bot',
-        description: 'Lista automáticamente todos los comandos activos agrupados por tema.',
-        response: 'Comandos disponibles con prefijo "{prefijo}":\n{lista_comandos}',
+        description: 'Lista organizada de comandos activos y sus alias.',
+        response:
+          '✦ *{bot}* · Menú de comandos\n' +
+          '│ Prefijo activo: `{prefijo}`\n' +
+          '│ _🎬 Video · 🖼️ Foto · 🎵 Audio · 📦 Carrusel_\n' +
+          '──────────────\n' +
+          '{lista_comandos}\n' +
+          '──────────────\n' +
+          '_Tip: envía un comando sin enlace para ver su uso detallado._',
       },
       {
         id: 'sys-perfil',
         trigger: 'perfil',
         category: 'perfil',
-        description: 'Muestra los datos detectados del usuario y contexto del bot.',
+        description: 'Datos básicos del usuario y contexto actual del bot.',
         response:
-          'Perfil de {nombre}\n• Bot conectado: {bot}\n• Prefijo activo: {prefijo}\n• Latencia de respuesta: {latencia} ms\n• Hora servidor: {hora}',
+          '✦ *Perfil de {nombre}*\n' +
+          '│ Bot activo: *{bot}*\n' +
+          '│ Prefijo: `{prefijo}`\n' +
+          '│ Latencia: `{latencia} ms`\n' +
+          '│ Hora servidor: `{hora}`',
       },
       {
         id: 'sys-yt',
         trigger: 'yt',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Busca videos en YouTube y devuelve enlaces listos. Uso: {prefijo}yt <búsqueda>',
-        response: 'Uso: {prefijo}yt <término de búsqueda en YouTube>',
+        description: 'Busca videos en YouTube y devuelve enlaces.',
+        response:
+          '🎬 *Buscar en YouTube*\n' +
+          '▸ Uso: `{prefijo}yt <búsqueda>`\n' +
+          '↳ _Ejemplo:_ `{prefijo}yt musica lofi`',
       },
       {
         id: 'sys-ytv',
         trigger: 'ytv',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Descarga YouTube y lo envía como video nativo de WhatsApp (alias: video, ytmp4).',
-        response: 'Uso: {prefijo}ytv <enlace de YouTube o nombre del video>',
+        description: 'Video nativo MP4 de YouTube.',
+        response:
+          '🎬 *YouTube a Video MP4*\n' +
+          '▸ Uso: `{prefijo}ytv <enlace o nombre>`\n' +
+          '↳ _Alias:_ `video`, `ytmp4`, `mp4`',
       },
       {
         id: 'sys-yta',
         trigger: 'yta',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Extrae audio de YouTube y lo envía como Nota de Voz PTT (alias: audio, voz, ytmp3).',
-        response: 'Uso: {prefijo}yta <enlace de YouTube o canción>',
+        description: 'Audio de YouTube como Nota de Voz (PTT).',
+        response:
+          '🎵 *YouTube a Nota de Voz*\n' +
+          '▸ Uso: `{prefijo}yta <enlace o canción>`\n' +
+          '↳ _Alias:_ `audio`, `voz`, `ptt`, `ytmp3`',
       },
       {
         id: 'sys-play',
         trigger: 'play',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Busca música o audio en YouTube por nombre y lo envía como Nota de Voz.',
-        response: 'Uso: {prefijo}play <nombre de la canción o video>',
+        description: 'Busca y envía música directo en Nota de Voz.',
+        response:
+          '🎵 *Reproducir rápido (YouTube)*\n' +
+          '▸ Uso: `{prefijo}play <nombre o artista>`\n' +
+          '↳ _Ejemplo:_ `{prefijo}play The Neighbourhood How`',
       },
       {
         id: 'sys-tt',
         trigger: 'tt',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Descarga videos TikTok sin marca de agua o fotos/banners en carrusel horizontal (alias: tiktok, ttv, ttfotos).',
-        response: 'Uso: {prefijo}tt <enlace de TikTok>',
+        description: 'Video sin marca, fotos o live images en carrusel.',
+        response:
+          '🎬 *TikTok Multimedia*\n' +
+          '▸ Uso: `{prefijo}tt <enlace de TikTok>`\n' +
+          '↳ _Soporta:_ video HD, fotos y carrusel\n' +
+          '↳ _Alias:_ `tiktok`, `ttv`, `ttfotos`',
       },
       {
         id: 'sys-tta',
         trigger: 'tta',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Extrae el audio de TikTok y lo envía como Nota de Voz PTT (alias: ttaudio, ttvoz).',
-        response: 'Uso: {prefijo}tta <enlace de TikTok>',
+        description: 'Audio de TikTok como Nota de Voz (PTT).',
+        response:
+          '🎵 *TikTok Audio (PTT)*\n' +
+          '▸ Uso: `{prefijo}tta <enlace de TikTok>`\n' +
+          '↳ _Alias:_ `ttaudio`, `tiktoka`, `ttvoz`',
       },
       {
         id: 'sys-x',
         trigger: 'x',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Descarga fotos, videos o GIFs de X (Twitter); varias fotos/videos se envían en carrusel horizontal (alias: tw, twitter, xv, xfotos).',
-        response: 'Uso: {prefijo}x <enlace de X/Twitter>',
+        description: 'Fotos, videos, GIFs y carruseles de X (Twitter).',
+        response:
+          '📦 *X (Twitter) Multimedia*\n' +
+          '▸ Uso: `{prefijo}x <enlace de X/Twitter>`\n' +
+          '↳ _Alias:_ `tw`, `twitter`, `xv`, `xfotos`',
       },
       {
         id: 'sys-xa',
         trigger: 'xa',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Extrae el audio de un video de X (Twitter) y lo envía como Nota de Voz PTT (alias: xaudio, xvoz, twa).',
-        response: 'Uso: {prefijo}xa <enlace de X/Twitter>',
+        description: 'Audio de videos de X como Nota de Voz (PTT).',
+        response:
+          '🎵 *X (Twitter) Audio (PTT)*\n' +
+          '▸ Uso: `{prefijo}xa <enlace de X/Twitter>`\n' +
+          '↳ _Alias:_ `xaudio`, `xvoz`, `twa`',
       },
       {
         id: 'sys-ig',
         trigger: 'ig',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Descarga fotos, videos, reels y carruseles (fotos/videos) de Instagram en WhatsApp (alias: instagram, insta, reel, igfotos).',
-        response: 'Uso: {prefijo}ig <enlace de Instagram>',
+        description: 'Fotos, videos, reels y carruseles de Instagram.',
+        response:
+          '📦 *Instagram Multimedia*\n' +
+          '▸ Uso: `{prefijo}ig <enlace de Instagram>`\n' +
+          '↳ _Alias:_ `instagram`, `insta`, `reel`, `igfotos`',
       },
       {
         id: 'sys-iga',
         trigger: 'iga',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Extrae el audio de Instagram (reels/videos o posts con IG_COOKIES_B64) como Nota de Voz PTT (alias: igaudio, igvoz).',
-        response: 'Uso: {prefijo}iga <enlace de Instagram>',
+        description: 'Audio de reels, videos o posts con cookies.',
+        response:
+          '🎵 *Instagram Audio (PTT)*\n' +
+          '▸ Uso: `{prefijo}iga <enlace de Instagram>`\n' +
+          '↳ _Alias:_ `igaudio`, `igvoz`, `reelaudio`',
       },
       {
         id: 'sys-fb',
         trigger: 'fb',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Descarga fotos, videos, reels y carruseles de Facebook en WhatsApp (alias: facebook, fbv, fbfotos, fbreel).',
-        response: 'Uso: {prefijo}fb <enlace de Facebook>',
+        description: 'Fotos, videos, reels y carruseles de Facebook.',
+        response:
+          '📦 *Facebook Multimedia*\n' +
+          '▸ Uso: `{prefijo}fb <enlace de Facebook>`\n' +
+          '↳ _Alias:_ `facebook`, `fbv`, `fbfotos`, `fbreel`',
       },
       {
         id: 'sys-fba',
         trigger: 'fba',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Extrae el audio de Facebook (reels/videos y posts de fotos con audio) como Nota de Voz PTT (alias: fbaudio, fbvoz).',
-        response: 'Uso: {prefijo}fba <enlace de Facebook>',
+        description: 'Audio de reels, videos y posts con música.',
+        response:
+          '🎵 *Facebook Audio (PTT)*\n' +
+          '▸ Uso: `{prefijo}fba <enlace de Facebook>`\n' +
+          '↳ _Alias:_ `fbaudio`, `fbvoz`, `facebooka`',
       },
       {
         id: 'sys-sp',
         trigger: 'sp',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Descarga o busca canciones y álbumes de Spotify (con detector SP_COOKIES_B64 y respaldo público/YouTube; máx. 10 por tanda).',
-        response: 'Uso: {prefijo}sp <enlace, canción o album nombre> | {prefijo}sp <1, 3, 5> | {prefijo}sp lista | {prefijo}sp estado | {prefijo}sp cancelar',
+        description: 'Canciones, álbumes y búsqueda (máx. 10 por tanda).',
+        response:
+          '🎵 *Spotify / Música*\n' +
+          '▸ Canción: `{prefijo}sp <enlace track>`\n' +
+          '▸ Álbum: `{prefijo}sp <enlace album>`\n' +
+          '▸ Buscar: `{prefijo}sp <canción o artista>`\n' +
+          '↳ _Álbum por nombre:_ `{prefijo}sp album <nombre>`\n' +
+          '↳ _Selección:_ `1, 3, 5` · `{prefijo}sp lista` · `{prefijo}sp cancelar`\n' +
+          '↳ _Cookies:_ `{prefijo}sp estado`',
       },
       {
         id: 'sys-pin',
         trigger: 'pin',
         category: 'descargas',
         matchMode: 'prefix',
-        description: 'Descarga fotos, videos y carruseles de Pinterest o busca pines por texto en carrusel (alias: pinterest, pindl, pinsearch, pinbuscar).',
-        response: 'Uso: {prefijo}pin <enlace de Pinterest o búsqueda>',
+        description: 'Pines (foto, video, carrusel) y búsqueda visual.',
+        response:
+          '🖼️ *Pinterest Multimedia y Búsqueda*\n' +
+          '▸ Descargar: `{prefijo}pin <enlace pin.it o pinterest>`\n' +
+          '▸ Buscar: `{prefijo}pin <texto a buscar>`\n' +
+          '↳ _Alias:_ `pinterest`, `pindl`, `pinsearch`, `pinbuscar`',
       },
       {
         id: 'sys-permisos',
         trigger: 'permisos',
         category: 'moderacion',
         matchMode: 'prefix',
-        description: 'Solo propietario: activa/desactiva respuestas a otros, grupos o chats privados (on/off).',
-        response: 'Uso (solo propietario): {prefijo}permisos [otros|grupos|privado|propios] [on|off]',
+        description: 'Solo propietario: controla respuestas (on/off).',
+        response:
+          '✦ *Permisos del Bot* _(solo propietario)_\n' +
+          '▸ Uso: `{prefijo}permisos <alcance> <on|off>`\n' +
+          '↳ _Alcances:_ `otros`, `grupos`, `privado`, `propios`\n' +
+          '↳ _Atajo:_ `{prefijo}publico on/off`',
       },
     ];
 
     for (const cmd of systemCommands) {
-      const stmt = db.prepare('SELECT id FROM commands WHERE id = ? OR trigger = ?');
+      const stmt = db.prepare('SELECT id, type FROM commands WHERE id = ? OR trigger = ?');
       stmt.bind([cmd.id, cmd.trigger]);
       const exists = stmt.step();
+      const existingRow = exists ? (stmt.getAsObject() as { id?: string; type?: string }) : null;
       stmt.free();
       if (!exists) {
         const ins = db.prepare(
@@ -404,6 +479,13 @@ class LocalSqliteStore {
           now,
         ]);
         ins.free();
+      } else if (existingRow?.id === cmd.id && existingRow?.type === 'system') {
+        // Refresh built-in system copy/templates without touching enabled state, usage count, or custom commands
+        const upd = db.prepare(
+          `UPDATE commands SET description = ?, response = ?, category = ?, match_mode = ? WHERE id = ?`
+        );
+        upd.run([cmd.description, cmd.response, cmd.category, cmd.matchMode || 'exact', cmd.id]);
+        upd.free();
       }
     }
 
@@ -421,8 +503,8 @@ class LocalSqliteStore {
       ins.run([
         'custom-hola',
         'hola',
-        'Saludo de bienvenida personalizado para probar respuestas del bot.',
-        'Hola {nombre}! Soy {bot}, ejecutándome en modo autoalojado. Escribe {prefijo}ayuda para ver los comandos.',
+        'Saludo de bienvenida personalizado para probar el bot.',
+        '✦ *¡Hola, {nombre}!*\n│ Soy *{bot}*, listo para ayudarte.\n↳ Escribe `{prefijo}ayuda` para ver el menú.',
         now,
         now,
       ]);
