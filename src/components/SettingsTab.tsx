@@ -13,6 +13,11 @@ import {
   Shield,
 } from 'lucide-react';
 import type { BotPublicStatus, BotSettings } from '../types/bot';
+import {
+  StretchyKnobSwitch,
+  NeumorphicSwitch,
+  LiquidBlobSwitch,
+} from './ui/TactileSwitches';
 
 interface SettingsTabProps {
   settings: BotSettings;
@@ -219,12 +224,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const runtime = botStatus?.runtime;
 
   return (
-    <div className="w-full max-w-4xl mx-auto space-y-5">
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+    <div className="w-full max-w-4xl mx-auto min-w-0 space-y-5 overflow-x-clip">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 min-w-0">
         {/* Bot Settings Form */}
         <form
           onSubmit={handleSubmit}
-          className="lg:col-span-2 bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.6)] space-y-5"
+          className="lg:col-span-2 glass-panel border rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.5)] space-y-5"
         >
           <div>
             <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
@@ -316,126 +321,76 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <span>Permisos de respuesta (también por WhatsApp con {prefix}permisos)</span>
             </div>
 
-            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80 gap-3">
               <div>
                 <div className="text-xs font-semibold text-white">Responder a otros usuarios</div>
                 <div className="text-[11px] text-slate-400">
                   Si está OFF, el bot ignora los comandos de terceros y solo te responde a ti.
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={replyOthers}
-                onClick={() => setReplyOthers(!replyOthers)}
-                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
-                  replyOthers ? 'bg-[#2ee6a8]' : 'bg-slate-700'
-                }`}
-              >
-                <span
-                  className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
-                    replyOthers ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
+              <StretchyKnobSwitch
+                checked={replyOthers}
+                onChange={setReplyOthers}
+                label="Responder a otros usuarios"
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80 gap-2">
                 <div className="pr-2">
                   <div className="text-xs font-semibold text-white">Permitir en grupos</div>
                   <div className="text-[11px] text-slate-400">
                     Comandos de terceros en grupos.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={replyInGroups}
-                  onClick={() => setReplyInGroups(!replyInGroups)}
-                  className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
-                    replyInGroups ? 'bg-[#2ee6a8]' : 'bg-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
-                      replyInGroups ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
+                <NeumorphicSwitch
+                  checked={replyInGroups}
+                  onChange={setReplyInGroups}
+                  label="Permitir en grupos"
+                />
               </div>
 
-              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80 gap-2">
                 <div className="pr-2">
                   <div className="text-xs font-semibold text-white">Permitir en privados</div>
                   <div className="text-[11px] text-slate-400">
                     Comandos de terceros en chats 1:1.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={replyInPrivate}
-                  onClick={() => setReplyInPrivate(!replyInPrivate)}
-                  className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
-                    replyInPrivate ? 'bg-[#2ee6a8]' : 'bg-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
-                      replyInPrivate ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
+                <NeumorphicSwitch
+                  checked={replyInPrivate}
+                  onChange={setReplyInPrivate}
+                  label="Permitir en privados"
+                />
               </div>
             </div>
 
-            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80 gap-3">
               <div>
                 <div className="text-xs font-semibold text-white">Responder mensajes propios</div>
                 <div className="text-[11px] text-slate-400">
                   Permite invocar comandos como {prefix}ping desde tu propio chat de WhatsApp.
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={replySelf}
-                onClick={() => setReplySelf(!replySelf)}
-                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
-                  replySelf ? 'bg-[#2ee6a8]' : 'bg-slate-700'
-                }`}
-              >
-                <span
-                  className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
-                    replySelf ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
+              <LiquidBlobSwitch
+                checked={replySelf}
+                onChange={setReplySelf}
+                label="Responder mensajes propios"
+              />
             </div>
 
-            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80">
+            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800/80 gap-3">
               <div>
                 <div className="text-xs font-semibold text-white">Reconexión automática</div>
                 <div className="text-[11px] text-slate-400">
                   Reabre la sesión guardada en SQLite si se reinicia el servidor Android o cae la red.
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autoReconnect}
-                onClick={() => setAutoReconnect(!autoReconnect)}
-                className={`w-10 h-5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
-                  autoReconnect ? 'bg-[#2ee6a8]' : 'bg-slate-700'
-                }`}
-              >
-                <span
-                  className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
-                    autoReconnect ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
-              </button>
+              <StretchyKnobSwitch
+                checked={autoReconnect}
+                onChange={setAutoReconnect}
+                label="Reconexión automática"
+              />
             </div>
           </div>
 
@@ -461,7 +416,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </form>
 
         {/* Runtime & SQLite Diagnostics */}
-        <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.6)] space-y-4">
+        <div className="glass-panel border rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.5)] space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
             <Database className="w-4 h-4 text-[#dceaff]" />
             <span>Diagnóstico Local</span>
@@ -513,7 +468,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       </div>
 
       {/* Android Termux + Caddy + Tunnel + GitHub Deployment Guide */}
-      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.6)] space-y-4">
+      <div className="glass-panel border rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.5)] space-y-4">
         <div className="flex items-center gap-2 text-sm font-bold text-white">
           <Server className="w-4 h-4 text-[#2ee6a8]" />
           <span>Guía de autoalojamiento en Android (Termux + PM2 + Cloudflare Tunnel)</span>
@@ -561,7 +516,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       </div>
 
       {/* Local-only YouTube cookies.txt converter for Altare */}
-      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.6)] space-y-4">
+      <div className="glass-panel border rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.5)] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
             <FileKey2 className="w-4 h-4 text-[#2ee6a8]" />

@@ -6,27 +6,218 @@
 }
 
 :root {
-  /* colour is reserved for verdicts; attention here is not a hue, it is light */
+  /* Theme & glass customization defaults */
   --ice: #dceaff;
   --ok: #2ee6a8;
+  --ok-ink: #06090e;
   --bad: #ff4d6a;
   --void: #06090e;
   --surface: #0b111a;
+  --surface-rgb: 11, 17, 26;
   --surface-raised: #111827;
+  --surface-inner: rgba(2, 6, 23, 0.72);
+  --ink: #e2e8f0;
+  --ink-strong: #ffffff;
+  --ink-muted: #94a3b8;
+  --border-glass: rgba(100, 116, 139, 0.42);
+  --border-subtle: rgba(51, 65, 85, 0.55);
+  --header-bg: rgba(6, 9, 14, 0.78);
   --track: rgba(220, 234, 255, 0.16);
   --track-active: rgba(220, 234, 255, 0.35);
   --hub-glow: rgba(220, 234, 255, 0.45);
   --easing-windup: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Live adjustable glass & wallpaper controls */
+  --glass-blur: 16px;
+  --glass-opacity: 0.76;
+  --bg-blur: 0px;
+  --bg-dim: 0.3;
+
+  /* Neumorphic shadow pair (dark) */
+  --neu-bg: #111927;
+  --neu-shadow-in: inset 3px 3px 7px rgba(0, 0, 0, 0.65), inset -2px -2px 5px rgba(255, 255, 255, 0.05);
+  --neu-knob: #dbeafe;
+  --neu-knob-shadow: 2px 3px 6px rgba(0, 0, 0, 0.55);
 }
 
+/* High-contrast Light Mode */
+[data-theme="light"] {
+  --ice: #1d4ed8;
+  --ok: #059669;
+  --ok-ink: #ffffff;
+  --bad: #dc2626;
+  --void: #eef3f9;
+  --surface: #ffffff;
+  --surface-rgb: 255, 255, 255;
+  --surface-raised: #f1f5f9;
+  --surface-inner: rgba(241, 245, 249, 0.85);
+  --ink: #1e293b;
+  --ink-strong: #0f172a;
+  --ink-muted: #475569;
+  --border-glass: rgba(148, 163, 184, 0.55);
+  --border-subtle: rgba(148, 163, 184, 0.42);
+  --header-bg: rgba(248, 250, 252, 0.84);
+  --track: rgba(30, 64, 175, 0.16);
+  --track-active: rgba(30, 64, 175, 0.42);
+  --hub-glow: rgba(37, 99, 235, 0.35);
+
+  /* Neumorphic shadow pair (light) */
+  --neu-bg: #e2e8f0;
+  --neu-shadow-in: inset 3px 3px 6px rgba(148, 163, 184, 0.6), inset -3px -3px 6px rgba(255, 255, 255, 0.9);
+  --neu-knob: #ffffff;
+  --neu-knob-shadow: 2px 3px 6px rgba(100, 116, 139, 0.35);
+}
+
+/* Prevent native browser pull-to-refresh and rubber-banding */
+html,
 body {
+  overscroll-behavior: none;
+  overscroll-behavior-y: none;
   background-color: var(--void);
-  color: #e2e8f0;
+  color: var(--ink);
   font-family: var(--font-sans);
   font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
+  transition: background-color 0.35s ease, color 0.35s ease;
 }
 
-/* dotted on purpose: a solid ring at this size reads as a loading spinner */
+/* Reusable adjustable glass surface (GPU-composited) */
+.glass-panel {
+  background-color: rgba(var(--surface-rgb), var(--glass-opacity));
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border-color: var(--border-glass);
+  contain: layout style;
+}
+
+.glass-header {
+  background-color: rgba(var(--surface-rgb), calc(var(--glass-opacity) + 0.08));
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  border-color: var(--border-subtle);
+  transform: translateZ(0);
+}
+
+.cmd-row-opt {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 74px;
+}
+
+/* Light-mode utility adaptation so dark-first Tailwind surfaces stay razor-sharp */
+[data-theme="light"] .text-white {
+  color: #0f172a;
+}
+
+[data-theme="light"] .text-slate-100,
+[data-theme="light"] .text-slate-200 {
+  color: #1e293b;
+}
+
+[data-theme="light"] .text-slate-300 {
+  color: #334155;
+}
+
+[data-theme="light"] .text-slate-400 {
+  color: #475569;
+}
+
+[data-theme="light"] .text-slate-500 {
+  color: #64748b;
+}
+
+[data-theme="light"] .text-\[\#dceaff\] {
+  color: #1d4ed8;
+}
+
+[data-theme="light"] .text-\[\#2ee6a8\] {
+  color: #059669;
+}
+
+[data-theme="light"] .bg-\[\#2ee6a8\] {
+  background-color: #059669;
+  color: #ffffff;
+}
+
+[data-theme="light"] .bg-\[\#dceaff\] {
+  background-color: #1d4ed8;
+  color: #ffffff;
+}
+
+[data-theme="light"] .bg-\[\#0b111a\],
+[data-theme="light"] .bg-\[\#0b111a\]\/75,
+[data-theme="light"] .bg-\[\#0b111a\]\/85,
+[data-theme="light"] .bg-\[\#0d1522\] {
+  background-color: rgba(255, 255, 255, var(--glass-opacity));
+}
+
+[data-theme="light"] .bg-\[\#06090e\],
+[data-theme="light"] .bg-\[\#06090e\]\/60,
+[data-theme="light"] .bg-\[\#06090e\]\/70,
+[data-theme="light"] .bg-\[\#06090e\]\/85 {
+  background-color: rgba(241, 245, 249, 0.88);
+}
+
+[data-theme="light"] .bg-slate-950,
+[data-theme="light"] .bg-slate-950\/50,
+[data-theme="light"] .bg-slate-950\/70,
+[data-theme="light"] .bg-slate-950\/75,
+[data-theme="light"] .bg-slate-950\/80,
+[data-theme="light"] .bg-slate-950\/85 {
+  background-color: rgba(241, 245, 249, 0.86);
+}
+
+[data-theme="light"] .bg-slate-900,
+[data-theme="light"] .bg-slate-900\/60,
+[data-theme="light"] .bg-slate-900\/80,
+[data-theme="light"] .bg-slate-900\/90,
+[data-theme="light"] .bg-\[\#0e1726\],
+[data-theme="light"] .bg-\[\#0a1019\]\/90 {
+  background-color: rgba(226, 232, 240, 0.72);
+}
+
+[data-theme="light"] .bg-\[\#111827\] {
+  background-color: #ffffff;
+}
+
+[data-theme="light"] .hover\:bg-slate-900\/40:hover,
+[data-theme="light"] .hover\:bg-slate-900\/60:hover,
+[data-theme="light"] .hover\:bg-slate-800:hover,
+[data-theme="light"] .hover\:bg-slate-800\/80:hover {
+  background-color: rgba(203, 213, 225, 0.65);
+}
+
+[data-theme="light"] .border-slate-800,
+[data-theme="light"] .border-slate-800\/90,
+[data-theme="light"] .border-slate-800\/80,
+[data-theme="light"] .border-slate-800\/70,
+[data-theme="light"] .border-slate-700,
+[data-theme="light"] .border-slate-700\/80,
+[data-theme="light"] .border-slate-700\/70,
+[data-theme="light"] .border-slate-700\/60 {
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+[data-theme="light"] .divide-slate-800\/70 > :not([hidden]) ~ :not([hidden]),
+[data-theme="light"] .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+[data-theme="light"] .bg-slate-700 {
+  background-color: #cbd5e1;
+}
+
+[data-theme="light"] .shadow-\[0_25px_60px_rgba\(0\,0\,0\,0\.6\)\],
+[data-theme="light"] .shadow-\[0_20px_50px_rgba\(0\,0\,0\,0\.5\)\] {
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.08);
+}
+
+/* Keep View Transitions clean for circular theme reveal */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* Orbit pairing ring */
 .orbit_path {
   stroke-dasharray: 2 8;
   stroke-width: 1.5;
@@ -58,7 +249,6 @@ body {
   }
 }
 
-/* The track, and the point the four collapse onto */
 .orbit {
   position: relative;
   width: 220px;
@@ -100,7 +290,6 @@ body {
   box-shadow: 0 0 24px rgba(255, 77, 106, 0.8), 0 0 48px rgba(255, 77, 106, 0.4);
 }
 
-/* Slot elements */
 .slot {
   position: relative;
   display: inline-flex;
@@ -119,15 +308,15 @@ body {
   justify-content: center;
   width: 38px;
   height: 48px;
-  background-color: rgba(11, 17, 26, 0.95);
-  border: 1px solid rgba(220, 234, 255, 0.15);
+  background-color: var(--surface);
+  border: 1px solid var(--border-glass);
   border-radius: 8px;
   font-family: var(--font-mono);
   font-size: 1.35rem;
   font-weight: 700;
   color: var(--ice);
-  text-shadow: 0 0 12px rgba(220, 234, 255, 0.45);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  text-shadow: 0 0 12px rgba(220, 234, 255, 0.4);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
   transition: border-color 0.3s ease, box-shadow 0.3s ease, transform 0.3s ease, color 0.3s ease;
 }
 
@@ -167,8 +356,98 @@ body {
   transform-style: preserve-3d;
 }
 
+/* 3. Tactile Toggle Switch Animations */
+@keyframes knob-stretch-on {
+  0% { transform: translateX(0) scaleX(1); }
+  40% { transform: translateX(8px) scaleX(1.42) scaleY(0.88); }
+  75% { transform: translateX(22px) scaleX(0.94) scaleY(1.06); }
+  100% { transform: translateX(20px) scaleX(1) scaleY(1); }
+}
+
+@keyframes knob-stretch-off {
+  0% { transform: translateX(20px) scaleX(1); }
+  40% { transform: translateX(10px) scaleX(1.42) scaleY(0.88); }
+  75% { transform: translateX(-2px) scaleX(0.94) scaleY(1.06); }
+  100% { transform: translateX(0) scaleX(1) scaleY(1); }
+}
+
+.knob-stretch-on {
+  animation: knob-stretch-on 340ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.knob-stretch-off {
+  animation: knob-stretch-off 340ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+@keyframes liquid-blob-on {
+  0% { transform: translateX(0) scale(1); border-radius: 9999px; }
+  35% { transform: translateX(9px) scaleX(1.48) scaleY(0.8); border-radius: 42% 58% 55% 45% / 55% 40% 60% 45%; }
+  70% { transform: translateX(21px) scaleX(0.9) scaleY(1.12); border-radius: 56% 44% 48% 52% / 45% 55% 45% 55%; }
+  100% { transform: translateX(20px) scale(1); border-radius: 9999px; }
+}
+
+@keyframes liquid-blob-off {
+  0% { transform: translateX(20px) scale(1); border-radius: 9999px; }
+  35% { transform: translateX(11px) scaleX(1.48) scaleY(0.8); border-radius: 58% 42% 45% 55% / 45% 60% 40% 55%; }
+  70% { transform: translateX(-1px) scaleX(0.9) scaleY(1.12); border-radius: 44% 56% 52% 48% / 55% 45% 55% 45%; }
+  100% { transform: translateX(0) scale(1); border-radius: 9999px; }
+}
+
+.liquid-blob-on {
+  animation: liquid-blob-on 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.liquid-blob-off {
+  animation: liquid-blob-off 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* 4. Click Ripple Reveal */
+@keyframes ripple-expand {
+  from {
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0.42;
+  }
+  to {
+    transform: translate(-50%, -50%) scale(2.8);
+    opacity: 0;
+  }
+}
+
+.ripple-wave {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  background: radial-gradient(circle, var(--ok) 0%, rgba(46, 230, 168, 0.12) 70%, transparent 100%);
+  animation: ripple-expand 580ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* 4. Opening Folder collapse transition */
+.folder-body {
+  display: grid;
+  transition: grid-template-rows 360ms cubic-bezier(0.16, 1, 0.3, 1), opacity 280ms ease;
+}
+
+.folder-body[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.folder-body[data-open="false"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.folder-inner {
+  overflow: hidden;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .orbit_path.active {
+  .orbit_path.active,
+  .knob-stretch-on,
+  .knob-stretch-off,
+  .liquid-blob-on,
+  .liquid-blob-off,
+  .ripple-wave {
     animation: none;
   }
 
@@ -179,4 +458,3 @@ body {
     animation-duration: 0.01ms !important;
   }
 }
-

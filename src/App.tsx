@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import {
   Smartphone,
   Terminal,
@@ -10,13 +10,27 @@ import {
 } from 'lucide-react';
 import { GatewayStatusBar } from './components/GatewayStatusBar';
 import { HyliumLogo } from './components/HyliumLogo';
-import { TutorialModal } from './components/TutorialModal';
-import { WallpaperModal, BackgroundFormat } from './components/WallpaperModal';
-import { FullscreenViewer } from './components/gestures/FullscreenViewer';
+import {
+  DEFAULT_GLASS,
+  type BackgroundFormat,
+  type GlassAppearance,
+} from './components/WallpaperModal';
+import { ExpandingTabBar } from './components/ui/ExpandingTabBar';
+import { ThemeRevealButton } from './components/ui/TactileSwitches';
 import { PairingTab } from './components/PairingTab';
 import { CommandsTab } from './components/CommandsTab';
 import { LogsTab } from './components/LogsTab';
 import { SettingsTab } from './components/SettingsTab';
+
+const TutorialModal = lazy(() =>
+  import('./components/TutorialModal').then((m) => ({ default: m.TutorialModal }))
+);
+const WallpaperModal = lazy(() =>
+  import('./components/WallpaperModal').then((m) => ({ default: m.WallpaperModal }))
+);
+const FullscreenViewer = lazy(() =>
+  import('./components/gestures/FullscreenViewer').then((m) => ({ default: m.FullscreenViewer }))
+);
 import type {
   ActiveTab,
   BotCommandRecord,
@@ -37,9 +51,42 @@ const DEFAULT_SETTINGS: BotSettings = {
   publicTunnelUrl: '',
 };
 
+const CROSSFADE_MS = 380;
+
+function readInitialGlass(): GlassAppearance {
+  try {
+    const raw = localStorage.getItem('hylium_glass_appearance');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        glassBlur: Number.isFinite(parsed.glassBlur) ? parsed.glassBlur : DEFAULT_GLASS.glassBlur,
+        glassOpacity: Number.isFinite(parsed.glassOpacity)
+          ? parsed.glassOpacity
+          : DEFAULT_GLASS.glassOpacity,
+        bgBlur: Number.isFinite(parsed.bgBlur) ? parsed.bgBlur : DEFAULT_GLASS.bgBlur,
+        bgDim: Number.isFinite(parsed.bgDim) ? parsed.bgDim : DEFAULT_GLASS.bgDim,
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_GLASS;
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('vincular');
+  const [exitingTab, setExitingTab] = useState<ActiveTab | null>(null);
+  const [enteringPhase, setEnteringPhase] = useState<boolean>(false);
+  const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
+
+  // Theme (dark / light) with View Transitions radial reveal
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    return localStorage.getItem('hylium_theme') === 'light' ? 'light' : 'dark';
+  });
+
+  // Live blur & opacity customization
+  const [glass, setGlass] = useState<GlassAppearance>(readInitialGlass);
 
   // Core bot ecosystem state
   const [botStatus, setBotStatus] = useState<BotPublicStatus | null>(null);
@@ -52,7 +99,7 @@ export function App() {
   const [isWallpaperModalOpen, setIsWallpaperModalOpen] = useState(false);
   const [isWallpaperViewerOpen, setIsWallpaperViewerOpen] = useState(false);
 
-  // Background Wallpaper state: clean void by default unless set by user
+  // Background Wallpaper state
   const [rawBgUrl, setRawBgUrl] = useState<string>(() => {
     return localStorage.getItem('wa_pairing_bg_raw') || '';
   });
@@ -61,7 +108,50 @@ export function App() {
   });
   const [bgFormat, setBgFormat] = useState<BackgroundFormat>('9:16');
 
-  // Re-resolve pin.it wallpaper on reload to keep fresh CDN URL
+  // Sync theme attribute on <html>
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('hylium_theme', theme);
+  }, [theme]);
+
+  // Sync glass blur & opacity CSS variables on :root
+  useEffect(() => {
+    const root = document.documentElement.style;
+    root.setProperty('--glass-blur', `${glass.glassBlur}px`);
+    root.setProperty('--glass-opacity', `${glass.glassOpacity / 100}`);
+    root.setProperty('--bg-blur', `${glass.bgBlur}px`);
+    root.setProperty('--bg-dim', `${glass.bgDim / 100}`);
+    localStorage.setItem('hylium_glass_appearance', JSON.stringify(glass));
+  }, [glass]);
+
+  // True simultaneous crossfade (50% midpoint both visible)
+  const switchTab = useCallback(
+    (next: ActiveTab) => {
+      if (next === activeTab) return;
+      if (fadeTimerRef.current) clearTimeout(fadeTimerRef.current);
+
+      setExitingTab(activeTab);
+      setActiveTab(next);
+      setEnteringPhase(false);
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => setEnteringPhase(true));
+      });
+
+      fadeTimerRef.current = setTimeout(() => {
+        setExitingTab(null);
+      }, CROSSFADE_MS);
+    },
+    [activeTab]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (fadeTimerRef.current) clearTimeout(fadeTimerRef.current);
+    };
+  }, []);
+
+  // Re-resolve pin.it wallpaper on reload
   useEffect(() => {
     if (rawBgUrl && (rawBgUrl.includes('pin.it') || rawBgUrl.includes('pinterest.'))) {
       fetch(`/api/wallpaper/resolve?url=${encodeURIComponent(rawBgUrl)}`)
@@ -93,7 +183,6 @@ export function App() {
     localStorage.removeItem('wa_pairing_bg_format');
   };
 
-  // Load initial state from SQLite APIs
   const fetchLogs = useCallback(async () => {
     try {
       const res = await fetch('/api/logs?limit=200', { cache: 'no-store' });
@@ -115,22 +204,24 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    Promise.all([
-      fetch('/api/bot/status', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
-      fetch('/api/commands', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
-      fetch('/api/logs?limit=200', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
-      fetch('/api/settings', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
-    ]).then(([statusData, cmdData, logsData, settingsData]) => {
-      if (statusData?.bot) setBotStatus(statusData.bot);
-      if (cmdData?.commands) setCommands(cmdData.commands);
-      if (logsData?.logs) setLogs(logsData.logs);
-      if (settingsData?.settings) setSettings(settingsData.settings);
+    Promise.allSettled([
+      fetch('/api/bot/status', { cache: 'no-store' }).then((r) => r.json()),
+      fetch('/api/commands', { cache: 'no-store' }).then((r) => r.json()),
+      fetch('/api/logs?limit=200', { cache: 'no-store' }).then((r) => r.json()),
+      fetch('/api/settings', { cache: 'no-store' }).then((r) => r.json()),
+    ]).then(([statusRes, cmdRes, logsRes, settingsRes]) => {
+      if (statusRes.status === 'fulfilled' && statusRes.value?.bot) setBotStatus(statusRes.value.bot);
+      if (cmdRes.status === 'fulfilled' && cmdRes.value?.commands) setCommands(cmdRes.value.commands);
+      if (logsRes.status === 'fulfilled' && logsRes.value?.logs) setLogs(logsRes.value.logs);
+      if (settingsRes.status === 'fulfilled' && settingsRes.value?.settings) {
+        setSettings(settingsRes.value.settings);
+      }
     });
   }, []);
 
-  // Unified real-time SSE stream for bot status & SQLite log events
   useEffect(() => {
     const eventSource = new EventSource('/api/bot/stream');
+    let cmdRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
     eventSource.addEventListener('status', (event) => {
       try {
@@ -149,7 +240,10 @@ export function App() {
           return [entry, ...prev].slice(0, 500);
         });
         if (entry.level === 'command') {
-          fetchCommands();
+          if (cmdRefreshTimer) clearTimeout(cmdRefreshTimer);
+          cmdRefreshTimer = setTimeout(() => {
+            fetchCommands();
+          }, 350);
         }
       } catch {
         // Ignore parse error
@@ -157,234 +251,252 @@ export function App() {
     });
 
     return () => {
+      if (cmdRefreshTimer) clearTimeout(cmdRefreshTimer);
       eventSource.close();
     };
   }, [fetchCommands]);
 
-  const navTabs: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const navTabs: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
     { id: 'vincular', label: 'Vincular', icon: Smartphone },
     { id: 'comandos', label: 'Comandos', icon: Terminal },
     { id: 'logs', label: 'Logs', icon: ScrollText },
     { id: 'ajustes', label: 'Ajustes', icon: Settings },
   ];
 
+  const renderTabPanel = (tab: ActiveTab) => {
+    if (tab === 'vincular') {
+      return (
+        <PairingTab
+          botStatus={botStatus}
+          onStatusUpdate={setBotStatus}
+          onOpenTutorial={() => setIsTutorialOpen(true)}
+          onNavigateCommands={() => switchTab('comandos')}
+          phoneInputRef={phoneInputRef}
+        />
+      );
+    }
+    if (tab === 'comandos') {
+      return (
+        <CommandsTab
+          commands={commands}
+          prefix={settings.prefix}
+          onCommandsChange={setCommands}
+        />
+      );
+    }
+    if (tab === 'logs') {
+      return (
+        <LogsTab
+          logs={logs}
+          onRefresh={fetchLogs}
+          onLogsCleared={setLogs}
+        />
+      );
+    }
+    return (
+      <SettingsTab
+        settings={settings}
+        botStatus={botStatus}
+        onSettingsSaved={(next) => {
+          setSettings(next);
+          fetchCommands();
+        }}
+      />
+    );
+  };
+
   return (
-    <div className="relative min-h-screen bg-[#06090e] text-[#e2e8f0] flex flex-col justify-between selection:bg-[#2ee6a8] selection:text-[#06090e] font-sans antialiased overflow-x-hidden">
-      {/* Optional Custom Background Image with 9:16 Vertical Format in Original Crisp Quality */}
+    <div className="relative min-h-screen w-full max-w-full text-[var(--ink)] flex flex-col justify-between selection:bg-[#2ee6a8] selection:text-[#06090e] font-sans antialiased overflow-x-clip pb-20 lg:pb-0">
+      {/* Custom Background Wallpaper with live Blur & Dim controls */}
       {resolvedBgUrl && (
-        <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden flex items-center justify-center bg-[#06090e]">
-          <div className="relative w-full h-full flex items-center justify-center">
-            <img
-              src={resolvedBgUrl}
-              alt="Wallpaper 9:16"
-              className="w-full h-full object-cover sm:object-contain object-center max-w-[650px] transition-opacity duration-500"
-              style={{ imageRendering: 'auto' }}
-            />
-          </div>
-          <div className="absolute inset-0 bg-black/30 pointer-events-none" />
+        <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden flex items-center justify-center">
+          <img
+            src={resolvedBgUrl}
+            alt="Wallpaper 9:16"
+            className="w-full h-full object-cover sm:object-contain object-center max-w-[680px] transition-[filter,opacity] duration-200"
+            style={{
+              filter: glass.bgBlur > 0 ? `blur(${glass.bgBlur}px)` : undefined,
+              transform: glass.bgBlur > 0 ? 'scale(1.04)' : undefined,
+            }}
+          />
+          <div
+            className="absolute inset-0 pointer-events-none transition-colors duration-200"
+            style={{
+              backgroundColor:
+                theme === 'light'
+                  ? `rgba(241, 245, 249, ${glass.bgDim / 100})`
+                  : `rgba(0, 0, 0, ${glass.bgDim / 100})`,
+            }}
+          />
         </div>
       )}
 
-      {/* Top Navigation Bar */}
-      <header className="border-b border-slate-800/80 bg-[#06090e]/85 backdrop-blur-md sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex flex-col lg:flex-row items-center justify-between gap-2.5">
-          {/* Zone 1: Brand + Mobile Utilities */}
-          <div className="flex items-center justify-between w-full lg:w-auto gap-3">
-            <div className="flex items-center gap-2.5 shrink-0">
-              <HyliumLogo size={36} className="shrink-0 drop-shadow-[0_0_14px_rgba(46,230,168,0.18)]" />
-              <div className="whitespace-nowrap">
-                <span className="font-semibold text-white tracking-tight text-[15px] block leading-tight">
-                  {settings.botName || 'Hylium Bot'}
-                </span>
-                <span className="text-[11px] text-slate-400 block leading-tight">
-                  Asistente y descargas para WhatsApp
-                </span>
-              </div>
+      {/* Clean Unified Header */}
+      <header className="glass-header border-b sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          {/* Left: Brand */}
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+            <HyliumLogo size={34} className="shrink-0" />
+            <div className="min-w-0">
+              <span className="font-semibold text-white tracking-tight text-sm sm:text-[15px] block leading-tight truncate">
+                {settings.botName || 'Hylium Bot'}
+              </span>
+              <span className="hidden sm:block text-[11px] text-slate-400 leading-tight truncate">
+                Asistente para WhatsApp
+              </span>
             </div>
+          </div>
 
-            <div className="flex lg:hidden items-center gap-2">
-              <GatewayStatusBar botStatus={botStatus} />
+          {/* Center (Desktop): Expanding Label Tab Bar */}
+          <div className="hidden lg:flex items-center justify-center">
+            <ExpandingTabBar items={navTabs} activeId={activeTab} onChange={switchTab} />
+          </div>
+
+          {/* Right: Unified Server Capsule + Balanced Utility Buttons */}
+          <div className="flex items-center gap-2 shrink-0">
+            <GatewayStatusBar botStatus={botStatus} />
+
+            <div className="hidden sm:block h-5 w-px bg-slate-700/60" aria-hidden="true" />
+
+            <div className="inline-flex items-center gap-1 p-1 rounded-full glass-panel border">
+              <ThemeRevealButton theme={theme} onToggle={setTheme} />
+
               {resolvedBgUrl && (
                 <button
                   type="button"
                   onClick={() => setIsWallpaperViewerOpen(true)}
-                  className="p-2 text-slate-300 hover:text-white rounded-lg bg-slate-900 border border-slate-800 transition cursor-pointer"
+                  className="h-8 w-8 rounded-full flex items-center justify-center text-slate-300 hover:text-white hover:bg-slate-800/60 transition cursor-pointer shrink-0"
                   title="Ver fondo a pantalla completa"
                   aria-label="Ver fondo a pantalla completa"
                 >
-                  <Maximize2 className="w-4 h-4" />
+                  <Maximize2 className="w-3.5 h-3.5" />
                 </button>
               )}
+
               <button
                 type="button"
                 onClick={() => setIsWallpaperModalOpen(true)}
-                className="p-2 text-slate-300 hover:text-white rounded-lg bg-slate-900 border border-slate-800 transition cursor-pointer"
-                title="Cambiar fondo 9:16"
-                aria-label="Cambiar fondo 9:16"
+                className="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-full text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800/60 transition cursor-pointer whitespace-nowrap shrink-0"
+                title="Fondo y desenfoque"
+                aria-label="Configurar fondo y desenfoque"
               >
-                <ImageIcon className="w-4 h-4" />
+                <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Fondo</span>
               </button>
+
               <button
                 type="button"
                 onClick={() => setIsTutorialOpen(true)}
-                className="p-2 text-[#dceaff] rounded-lg bg-[#0b111a] border border-[#dceaff]/30 transition cursor-pointer"
-                title="Tutorial de uso"
-                aria-label="Tutorial de uso"
+                className="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-full text-xs font-semibold text-[#dceaff] hover:bg-slate-800/60 transition cursor-pointer whitespace-nowrap shrink-0"
+                title="Guía de vinculación"
+                aria-label="Abrir guía de vinculación"
               >
-                <Sparkles className="w-4 h-4" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Guía</span>
               </button>
             </div>
-          </div>
-
-          {/* Zone 2: Horizontal Navigation Tabs */}
-          <nav
-            aria-label="Navegación principal"
-            className="flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 border border-slate-800/90 w-full lg:w-auto overflow-x-auto"
-          >
-            {navTabs.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`flex-1 lg:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
-                    isActive
-                      ? 'bg-[#2ee6a8]/15 text-[#2ee6a8] border border-[#2ee6a8]/30 font-semibold'
-                      : 'text-slate-400 hover:text-white border border-transparent'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Desktop Status + Wallpaper + Tutorial */}
-          <div className="hidden lg:flex items-center gap-2 shrink-0">
-            <GatewayStatusBar botStatus={botStatus} />
-
-            {resolvedBgUrl && (
-              <button
-                type="button"
-                onClick={() => setIsWallpaperViewerOpen(true)}
-                className="p-1.5 rounded-lg border border-slate-800 bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white transition shrink-0 cursor-pointer"
-                title="Ver fondo a pantalla completa"
-                aria-label="Ver fondo a pantalla completa"
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setIsWallpaperModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-800 bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white transition whitespace-nowrap shrink-0 cursor-pointer"
-              title="Personalizar fondo 9:16"
-            >
-              <ImageIcon className="w-3.5 h-3.5 text-slate-400" />
-              <span>{resolvedBgUrl ? `Fondo (${bgFormat})` : 'Fondo'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsTutorialOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#dceaff]/30 bg-[#0b111a] hover:bg-slate-900 text-[#dceaff] transition whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#dceaff]" />
-              <span>Guía</span>
-            </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content Workspace */}
-      <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-6 my-auto">
-        <div className="w-full">
-          {activeTab === 'vincular' && (
-            <PairingTab
-              botStatus={botStatus}
-              onStatusUpdate={setBotStatus}
-              onOpenTutorial={() => setIsTutorialOpen(true)}
-              onNavigateCommands={() => setActiveTab('comandos')}
-              phoneInputRef={phoneInputRef}
-            />
-          )}
-
-          {activeTab === 'comandos' && (
-            <CommandsTab
-              commands={commands}
-              prefix={settings.prefix}
-              onCommandsChange={setCommands}
-            />
-          )}
-
-          {activeTab === 'logs' && (
-            <LogsTab
-              logs={logs}
-              onRefresh={fetchLogs}
-              onLogsCleared={setLogs}
-            />
-          )}
-
-          {activeTab === 'ajustes' && (
-            <SettingsTab
-              settings={settings}
-              botStatus={botStatus}
-              onSettingsSaved={(next) => {
-                setSettings(next);
-                fetchCommands();
+      {/* Main Content Workspace with GPU-accelerated Simultaneous Crossfade */}
+      <main className="relative z-10 flex-1 flex items-center justify-center w-full max-w-full min-w-0 p-4 sm:p-6 my-auto overflow-x-clip">
+        <div className="w-full max-w-full min-w-0 grid grid-cols-[minmax(0,1fr)]">
+          {exitingTab && exitingTab !== activeTab && (
+            <div
+              key={`exit-${exitingTab}`}
+              className="col-start-1 row-start-1 w-full max-w-full min-w-0 pointer-events-none will-change-[opacity,transform]"
+              style={{
+                opacity: enteringPhase ? 0 : 1,
+                transform: enteringPhase ? 'translate3d(0, -6px, 0)' : 'translate3d(0, 0, 0)',
+                transition: `opacity ${CROSSFADE_MS}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${CROSSFADE_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
               }}
-            />
+            >
+              {renderTabPanel(exitingTab)}
+            </div>
           )}
+
+          <div
+            key={`active-${activeTab}`}
+            className="col-start-1 row-start-1 w-full max-w-full min-w-0 will-change-[opacity,transform]"
+            style={{
+              opacity: exitingTab && !enteringPhase ? 0 : 1,
+              transform: exitingTab && !enteringPhase ? 'translate3d(0, 6px, 0)' : 'translate3d(0, 0, 0)',
+              transition: `opacity ${CROSSFADE_MS}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${CROSSFADE_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+            }}
+          >
+            {renderTabPanel(activeTab)}
+          </div>
         </div>
       </main>
 
-      {/* Footer */}
-      <footer className="relative z-10 border-t border-slate-800/80 py-3.5 px-4 text-center text-xs text-slate-500 bg-[#06090e]/70 backdrop-blur-sm">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[11px] flex-wrap justify-center">
-            <span className="text-slate-300 font-medium">Hylium Bot</span>
+      {/* Footer (desktop & tablet) */}
+      <footer className="hidden lg:block relative z-10 glass-header border-t py-3 px-4 text-xs text-slate-400">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[11px]">
+            <span className="text-slate-200 font-medium">Hylium Bot</span>
             <span aria-hidden="true">·</span>
-            <span className="text-slate-400">Automatización y descargas en WhatsApp</span>
+            <span>Automatización y descargas en WhatsApp</span>
           </div>
-          <div className="text-[11px] font-mono text-slate-400">
-            Prefijo activo: <span className="text-[#2ee6a8] font-bold">{settings.prefix}</span>
+          <div className="text-[11px] font-mono">
+            Prefijo: <span className="text-[#2ee6a8] font-bold">{settings.prefix}</span>
           </div>
         </div>
       </footer>
 
-      <TutorialModal
-        isOpen={isTutorialOpen}
-        onClose={() => setIsTutorialOpen(false)}
-        onStartPairing={() => {
-          setIsTutorialOpen(false);
-          setActiveTab('vincular');
-          setTimeout(() => {
-            phoneInputRef.current?.focus();
-          }, 50);
-        }}
-      />
+      {/* Mobile Floating Dock Tab Bar (Label Expand Effect) */}
+      <div className="lg:hidden fixed bottom-3 inset-x-0 z-40 flex justify-center px-4 pointer-events-none">
+        <ExpandingTabBar
+          items={navTabs}
+          activeId={activeTab}
+          onChange={switchTab}
+          className="pointer-events-auto shadow-[0_14px_38px_rgba(0,0,0,0.45)]"
+        />
+      </div>
 
-      <WallpaperModal
-        isOpen={isWallpaperModalOpen}
-        onClose={() => setIsWallpaperModalOpen(false)}
-        rawBgUrl={rawBgUrl}
-        currentBgUrl={resolvedBgUrl}
-        currentFormat={bgFormat}
-        onSaveBg={handleSaveBg}
-        onRemoveBg={handleRemoveBg}
-      />
+      <Suspense fallback={null}>
+        {isTutorialOpen && (
+          <TutorialModal
+            isOpen={isTutorialOpen}
+            onClose={() => setIsTutorialOpen(false)}
+            onStartPairing={() => {
+              setIsTutorialOpen(false);
+              switchTab('vincular');
+              setTimeout(() => {
+                phoneInputRef.current?.focus();
+              }, 80);
+            }}
+          />
+        )}
 
-      <FullscreenViewer
-        isOpen={isWallpaperViewerOpen}
-        onClose={() => setIsWallpaperViewerOpen(false)}
-        imageUrl={resolvedBgUrl}
-        alt="Vista completa del fondo"
-        caption="Arrastra hacia abajo para cerrar la vista completa"
-      />
+        {isWallpaperModalOpen && (
+          <WallpaperModal
+            isOpen={isWallpaperModalOpen}
+            onClose={() => setIsWallpaperModalOpen(false)}
+            rawBgUrl={rawBgUrl}
+            currentBgUrl={resolvedBgUrl}
+            currentFormat={bgFormat}
+            appearance={glass}
+            onAppearanceChange={setGlass}
+            onSaveBg={handleSaveBg}
+            onRemoveBg={handleRemoveBg}
+          />
+        )}
+
+        {isWallpaperViewerOpen && (
+          <FullscreenViewer
+            isOpen={isWallpaperViewerOpen}
+            onClose={() => setIsWallpaperViewerOpen(false)}
+            imageUrl={resolvedBgUrl}
+            alt="Vista completa del fondo"
+            caption="Arrastra hacia abajo más de 120 px para cerrar"
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

@@ -76,8 +76,8 @@ export const LogsTab: React.FC<LogsTabProps> = ({
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto space-y-5">
-      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.6)] space-y-4">
+    <div className="w-full max-w-4xl mx-auto min-w-0 space-y-5 overflow-x-clip">
+      <div className="glass-panel border rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.5)] space-y-4 min-w-0 w-full">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
@@ -179,7 +179,7 @@ export const LogsTab: React.FC<LogsTabProps> = ({
       </div>
 
       {/* Log Stream List */}
-      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.5)]">
+      <div className="glass-panel border rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.45)]">
         {filteredLogs.length === 0 ? (
           <div className="p-10 text-center space-y-2">
             <ScrollText className="w-6 h-6 text-slate-500 mx-auto" />

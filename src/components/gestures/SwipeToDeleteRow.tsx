@@ -149,7 +149,7 @@ export const SwipeToDeleteRow: React.FC<SwipeToDeleteRowProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
-        className={`relative bg-[#0b111a] touch-pan-y select-none ${
+        className={`relative bg-[var(--surface)] touch-pan-y select-none ${
           isDragging ? '' : 'transition-transform duration-250 ease-[cubic-bezier(0.16,1,0.3,1)]'
         }`}
         style={{ transform: `translate3d(${offsetX}px, 0, 0)` }}

@@ -21,6 +21,9 @@ import {
   Globe,
   Pin,
   Disc3,
+  Folder,
+  FolderOpen,
+  ChevronDown,
 } from 'lucide-react';
 import type { BotCommandCategory, BotCommandRecord } from '../types/bot';
 import { BottomSheet } from './gestures/BottomSheet';
@@ -28,6 +31,8 @@ import { SwipeToDeleteRow } from './gestures/SwipeToDeleteRow';
 import { UndoToast } from './gestures/UndoToast';
 import { Coverflow, type CoverflowItem } from './gestures/Coverflow';
 import { MomentumSlider } from './gestures/MomentumSlider';
+import { RippleSurface } from './ui/RippleButton';
+import { StretchyKnobSwitch } from './ui/TactileSwitches';
 
 interface CommandsTabProps {
   commands: BotCommandRecord[];
@@ -99,7 +104,7 @@ const COMMAND_THEMES: ThemeMeta[] = [
   },
 ];
 
-export const CommandsTab: React.FC<CommandsTabProps> = ({
+export const CommandsTab: React.FC<CommandsTabProps> = React.memo(({
   commands,
   prefix,
   onCommandsChange,
@@ -126,10 +131,30 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [platformIndex, setPlatformIndex] = useState(3);
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({
+    perfil: true,
+    bot: true,
+    descargas: true,
+    utilidades: true,
+    moderacion: true,
+    general: true,
+  });
+  const [sharedFlight, setSharedFlight] = useState<{
+    text: string;
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+    phase: 'start' | 'fly' | 'done';
+  } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{
     cmd: BotCommandRecord;
     timerId: ReturnType<typeof setTimeout>;
   } | null>(null);
+
+  const toggleFolder = (id: string) => {
+    setOpenFolders((prev) => ({ ...prev, [id]: prev[id] === false ? true : false }));
+  };
 
   const visibleCommands = useMemo(() => {
     if (!pendingDelete) return commands;
@@ -264,7 +289,29 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
     setFormError(null);
   };
 
-  const openEditModal = (cmd: BotCommandRecord) => {
+  const openEditModal = (cmd: BotCommandRecord, sourceEl?: HTMLElement | null) => {
+    if (sourceEl && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const rect = sourceEl.getBoundingClientRect();
+      const targetX = Math.max(24, window.innerWidth / 2 - 220);
+      const targetY = Math.round(window.innerHeight * 0.08 + 26);
+      setSharedFlight({
+        text: `${prefix}${cmd.trigger}`,
+        fromX: rect.left,
+        fromY: rect.top,
+        toX: targetX,
+        toY: targetY,
+        phase: 'start',
+      });
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setSharedFlight((prev) => (prev ? { ...prev, phase: 'fly' } : null));
+        });
+      });
+      setTimeout(() => {
+        setSharedFlight(null);
+      }, 620);
+    }
+
     setEditingCommand(cmd);
     setFormTrigger(cmd.trigger);
     setFormCategory(cmd.category || 'general');
@@ -408,9 +455,15 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
         <div
           className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-900/40 transition"
         >
-        <div className="min-w-0 flex-1 space-y-1">
+        <div
+          onClick={(e) => {
+            const titleEl = e.currentTarget.querySelector('[data-shared-title]') as HTMLElement | null;
+            openEditModal(cmd, titleEl || e.currentTarget);
+          }}
+          className="min-w-0 flex-1 space-y-1 cursor-pointer"
+        >
           <div className="flex items-center gap-2.5 flex-wrap">
-            <code className="font-mono text-sm font-semibold text-[#2ee6a8]">
+            <code data-shared-title className="font-mono text-sm font-semibold text-[#2ee6a8]">
               {prefix}
               {cmd.trigger}
             </code>
@@ -431,7 +484,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
           {cmd.description && (
             <p className="text-xs text-slate-300">{cmd.description}</p>
           )}
-          <p className="text-[11px] font-mono text-slate-400 truncate max-w-2xl">
+          <p className="text-[11px] font-mono text-slate-400 truncate w-full min-w-0">
             {cmd.response}
           </p>
         </div>
@@ -449,7 +502,11 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
 
           <button
             type="button"
-            onClick={() => openEditModal(cmd)}
+            onClick={(e) => {
+              const row = e.currentTarget.closest('[data-cmd-row]') as HTMLElement | null;
+              const titleEl = row?.querySelector('[data-shared-title]') as HTMLElement | null;
+              openEditModal(cmd, titleEl || e.currentTarget);
+            }}
             className="p-1.5 rounded-lg text-slate-400 hover:text-white bg-slate-900/80 border border-slate-800 hover:border-slate-700 transition cursor-pointer"
             title="Editar comando"
           >
@@ -487,22 +544,11 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
             </div>
           )}
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={cmd.enabled}
-            onClick={() => handleToggle(cmd)}
-            className={`w-9 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
-              cmd.enabled ? 'bg-[#2ee6a8]' : 'bg-slate-700'
-            }`}
-            title={cmd.enabled ? 'Desactivar comando' : 'Activar comando'}
-          >
-            <span
-              className={`block w-4 h-4 rounded-full bg-[#06090e] transition-transform ${
-                cmd.enabled ? 'translate-x-4' : 'translate-x-0'
-              }`}
-            />
-          </button>
+          <StretchyKnobSwitch
+            checked={cmd.enabled}
+            onChange={() => handleToggle(cmd)}
+            label={`${cmd.enabled ? 'Desactivar' : 'Activar'} ${prefix}${cmd.trigger}`}
+          />
         </div>
         </div>
       </SwipeToDeleteRow>
@@ -510,9 +556,9 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto space-y-5">
+    <div className="w-full max-w-4xl mx-auto min-w-0 space-y-5 overflow-x-clip">
       {/* Top Toolbar + Simulator */}
-      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.6)] space-y-5">
+      <div className="glass-panel border rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.5)] space-y-5 min-w-0 w-full max-w-full overflow-hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
@@ -598,7 +644,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
         </div>
 
         {/* 08. Momentum Slider: Theme Filter Navigation */}
-        <div className="pt-2 border-t border-slate-800/80">
+        <div className="pt-2 border-t border-slate-800/80 w-full max-w-full min-w-0 overflow-hidden">
           <MomentumSlider className="gap-1.5 pb-0.5">
             <button
               type="button"
@@ -653,9 +699,9 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
         )}
       </div>
 
-      {/* Categorized Theme Sections */}
+      {/* 4A & 4B. Categorized Interactive Opening Folders with Ripple Reveal */}
       {groupedSections.length === 0 ? (
-        <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-8 text-center space-y-2">
+        <div className="glass-panel border rounded-3xl p-8 text-center space-y-2">
           <p className="text-xs text-slate-300">
             Ningún comando coincide con el filtro actual.
           </p>
@@ -663,16 +709,36 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
       ) : (
         groupedSections.map(({ theme, items }) => {
           const ThemeIcon = theme.Icon;
+          const isOpen = openFolders[theme.id] !== false;
           return (
             <div
               key={theme.id}
-              className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.5)]"
+              className="glass-panel border rounded-3xl overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.45)] transition-transform duration-300"
             >
-              <div className="px-5 py-3.5 border-b border-slate-800/90 flex items-center justify-between gap-3 bg-slate-950/50">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <ThemeIcon className="w-4 h-4 text-[#2ee6a8] shrink-0" />
+              <RippleSurface
+                onClick={() => toggleFolder(theme.id)}
+                role="button"
+                tabIndex={0}
+                aria-expanded={isOpen}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    toggleFolder(theme.id);
+                  }
+                }}
+                className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-3 bg-slate-950/50 cursor-pointer select-none"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="relative w-8 h-8 rounded-xl bg-[#2ee6a8]/12 border border-[#2ee6a8]/25 flex items-center justify-center text-[#2ee6a8] shrink-0 transition-transform duration-300">
+                    {isOpen ? (
+                      <FolderOpen className="w-4 h-4 transition-transform duration-300 scale-105" />
+                    ) : (
+                      <Folder className="w-4 h-4 transition-transform duration-300" />
+                    )}
+                  </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <ThemeIcon className="w-3.5 h-3.5 text-[#2ee6a8] shrink-0" />
                       <span className="font-mono text-[#dceaff]">{theme.code}</span>
                       <span>{theme.label}</span>
                     </div>
@@ -682,41 +748,76 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
-                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums hidden sm:inline">
                     {items.length} {items.length === 1 ? 'comando' : 'comandos'}
                   </span>
                   <button
                     type="button"
-                    onClick={() => openCreateModal(theme.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openCreateModal(theme.id);
+                    }}
                     className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-[#2ee6a8] hover:bg-[#2ee6a8]/10 border border-[#2ee6a8]/25 transition cursor-pointer"
                   >
                     + Añadir
                   </button>
+                  <ChevronDown
+                    className={`w-4 h-4 text-slate-400 transition-transform duration-300 ${
+                      isOpen ? 'rotate-180' : 'rotate-0'
+                    }`}
+                  />
                 </div>
-              </div>
+              </RippleSurface>
 
-              <div className="divide-y divide-slate-800/70">
-                {items.length === 0 ? (
-                  <div className="p-6 text-center space-y-2">
-                    <p className="text-xs text-slate-400">
-                      Aún no hay comandos en {theme.code} {theme.label}.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => openCreateModal(theme.id)}
-                      className="text-xs text-[#2ee6a8] hover:underline cursor-pointer"
-                    >
-                      Crear comando en {theme.label}
-                    </button>
+              <div className="folder-body" data-open={isOpen ? 'true' : 'false'}>
+                <div className="folder-inner">
+                  <div className="divide-y divide-slate-800/70">
+                    {items.length === 0 ? (
+                      <div className="p-6 text-center space-y-2">
+                        <p className="text-xs text-slate-400">
+                          Aún no hay comandos en {theme.code} {theme.label}.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => openCreateModal(theme.id)}
+                          className="text-xs text-[#2ee6a8] hover:underline cursor-pointer"
+                        >
+                          Crear comando en {theme.label}
+                        </button>
+                      </div>
+                    ) : (
+                      items.map((cmd) => (
+                        <div key={cmd.id} data-cmd-row className="cmd-row-opt min-w-0 w-full">
+                          {renderCommandRow(cmd)}
+                        </div>
+                      ))
+                    )}
                   </div>
-                ) : (
-                  items.map(renderCommandRow)
-                )}
+                </div>
               </div>
             </div>
           );
         })
+      )}
+
+      {/* 6. Shared Element Flying Title (GPU transform 0ms -> 300ms -> 600ms) */}
+      {sharedFlight && (
+        <div
+          aria-hidden="true"
+          className="fixed left-0 top-0 z-[80] pointer-events-none font-mono font-bold text-[#2ee6a8] bg-[#0b111a]/95 border border-[#2ee6a8]/40 px-3 py-1 rounded-full shadow-[0_12px_32px_rgba(46,230,168,0.28)] will-change-[transform,opacity]"
+          style={{
+            transform:
+              sharedFlight.phase === 'fly'
+                ? `translate3d(${sharedFlight.toX}px, ${sharedFlight.toY}px, 0) scale(1.06)`
+                : `translate3d(${sharedFlight.fromX}px, ${sharedFlight.fromY}px, 0) scale(1)`,
+            opacity: sharedFlight.phase === 'fly' ? 0.12 : 1,
+            transition:
+              'transform 600ms cubic-bezier(0.22, 1, 0.36, 1), opacity 600ms ease-in',
+          }}
+        >
+          {sharedFlight.text}
+        </div>
       )}
 
       {/* 01. Bottom Sheet: Create / Edit Command */}
@@ -880,4 +981,4 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
       />
     </div>
   );
-};
+});

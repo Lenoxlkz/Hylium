@@ -269,7 +269,7 @@ export const PairingTab: React.FC<PairingTabProps> = ({
   if (status === 'connected' && botStatus) {
     return (
       <div className="w-full max-w-lg mx-auto">
-        <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-6 sm:p-8 shadow-[0_25px_60px_rgba(0,0,0,0.65)] space-y-6">
+        <div className="glass-panel border border-slate-700/60 rounded-3xl p-6 sm:p-8 shadow-[0_25px_60px_rgba(0,0,0,0.65)] space-y-6">
           <div className="text-center space-y-3">
             <div className="relative w-24 h-24 mx-auto flex items-center justify-center select-none">
               <svg className="orbit_ring" viewBox="0 0 120 120">
@@ -417,7 +417,7 @@ export const PairingTab: React.FC<PairingTabProps> = ({
   if ((status === 'waiting_pairing' || status === 'pairing_device') && botStatus?.pairingCode) {
     return (
       <div className="w-full max-w-md mx-auto">
-        <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-6 sm:p-8 shadow-[0_25px_60px_rgba(0,0,0,0.65)] space-y-6">
+        <div className="glass-panel border border-slate-700/60 rounded-3xl p-6 sm:p-8 shadow-[0_25px_60px_rgba(0,0,0,0.65)] space-y-6">
           <OrbitPairingDisplay
             pairingCode={botStatus.pairingCode}
             status={status === 'pairing_device' ? 'pairing_device' : 'waiting_pairing'}
@@ -463,7 +463,7 @@ export const PairingTab: React.FC<PairingTabProps> = ({
   if (loading || status === 'connecting' || status === 'pairing_device') {
     return (
       <div className="w-full max-w-md mx-auto">
-        <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-8 text-center shadow-[0_25px_60px_rgba(0,0,0,0.65)]">
+        <div className="glass-panel border border-slate-700/60 rounded-3xl p-8 text-center shadow-[0_25px_60px_rgba(0,0,0,0.65)]">
           <div className="relative w-28 h-28 mx-auto flex items-center justify-center mb-4 select-none">
             <svg className="orbit_ring" viewBox="0 0 120 120">
               <circle
@@ -520,7 +520,7 @@ export const PairingTab: React.FC<PairingTabProps> = ({
   return (
     <div className="w-full max-w-md mx-auto space-y-4">
       {hasSavedAuth && (
-        <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-[#2ee6a8]/35 rounded-2xl p-4 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="glass-panel border border-[#2ee6a8]/35 rounded-2xl p-4 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-0.5">
             <div className="text-xs font-semibold text-white flex items-center gap-1.5">
               <Database className="w-3.5 h-3.5 text-[#2ee6a8]" />
@@ -553,7 +553,7 @@ export const PairingTab: React.FC<PairingTabProps> = ({
         </div>
       )}
 
-      <div className="bg-[#0b111a]/75 backdrop-blur-2xl border border-slate-700/60 rounded-3xl p-6 sm:p-8 shadow-[0_25px_60px_rgba(0,0,0,0.65)] relative">
+      <div className="glass-panel border border-slate-700/60 rounded-3xl p-6 sm:p-8 shadow-[0_25px_60px_rgba(0,0,0,0.65)] relative">
         <div className="text-center space-y-1 mb-6">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
             Ingresa el número de teléfono

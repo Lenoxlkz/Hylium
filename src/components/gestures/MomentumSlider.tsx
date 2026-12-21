@@ -135,7 +135,7 @@ export const MomentumSlider: React.FC<MomentumSliderProps> = ({
           movedRef.current = false;
         }
       }}
-      className={`flex items-center overflow-x-auto no-scrollbar select-none cursor-grab active:cursor-grabbing ${className}`}
+      className={`w-full max-w-full min-w-0 flex items-center overflow-x-auto no-scrollbar select-none cursor-grab active:cursor-grabbing touch-pan-x ${className}`}
     >
       {children}
     </div>
