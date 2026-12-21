@@ -193,7 +193,7 @@ class LocalSqliteStore {
     const now = Date.now();
 
     const defaultSettings: Record<string, string> = {
-      botName: 'WhatsApp Bot Bridge',
+      botName: 'Hylium Bot',
       prefix: process.env.BOT_DEFAULT_PREFIX === '/' ? '/' : '!',
       replySelf: 'true',
       replyOthers: 'true',
@@ -215,6 +215,12 @@ class LocalSqliteStore {
         ins.free();
       }
     }
+
+    // Migrate legacy default brand name without overwriting custom user names
+    db.run(
+      "UPDATE settings SET value = 'Hylium Bot', updated_at = ? WHERE key = 'botName' AND value = 'WhatsApp Bot Bridge'",
+      [now]
+    );
 
     const systemCommands: Array<{
       id: string;
@@ -828,7 +834,7 @@ class LocalSqliteStore {
     stmt.free();
 
     return {
-      botName: map.botName || 'WhatsApp Bot Bridge',
+      botName: map.botName || 'Hylium Bot',
       prefix: map.prefix === '/' ? '/' : '!',
       replySelf: map.replySelf !== 'false',
       replyOthers: map.replyOthers !== 'false',

@@ -7,10 +7,11 @@ import {
   ScrollText,
 } from 'lucide-react';
 import type { BotLogRecord } from '../types/bot';
+import { PullToRefresh } from './gestures/PullToRefresh';
 
 interface LogsTabProps {
   logs: BotLogRecord[];
-  onRefresh: () => void;
+  onRefresh: () => void | Promise<void>;
   onLogsCleared: (next: BotLogRecord[]) => void;
 }
 
@@ -190,8 +191,9 @@ export const LogsTab: React.FC<LogsTabProps> = ({
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/70 max-h-[540px] overflow-y-auto">
-            {filteredLogs.map((entry) => (
+          <PullToRefresh onRefresh={onRefresh} threshold={70} className="max-h-[540px]">
+            <div className="divide-y divide-slate-800/70">
+              {filteredLogs.map((entry) => (
               <div
                 key={entry.id}
                 className="px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-900/40 transition text-xs"
@@ -233,7 +235,8 @@ export const LogsTab: React.FC<LogsTabProps> = ({
                 )}
               </div>
             ))}
-          </div>
+            </div>
+          </PullToRefresh>
         )}
       </div>
     </div>

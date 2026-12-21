@@ -14,8 +14,20 @@ import {
   Layers,
   Video,
   AlertTriangle,
+  Music2,
+  Camera,
+  Share2,
+  PlaySquare,
+  Globe,
+  Pin,
+  Disc3,
 } from 'lucide-react';
 import type { BotCommandCategory, BotCommandRecord } from '../types/bot';
+import { BottomSheet } from './gestures/BottomSheet';
+import { SwipeToDeleteRow } from './gestures/SwipeToDeleteRow';
+import { UndoToast } from './gestures/UndoToast';
+import { Coverflow, type CoverflowItem } from './gestures/Coverflow';
+import { MomentumSlider } from './gestures/MomentumSlider';
 
 interface CommandsTabProps {
   commands: BotCommandRecord[];
@@ -113,10 +125,84 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [platformIndex, setPlatformIndex] = useState(3);
+  const [pendingDelete, setPendingDelete] = useState<{
+    cmd: BotCommandRecord;
+    timerId: ReturnType<typeof setTimeout>;
+  } | null>(null);
+
+  const visibleCommands = useMemo(() => {
+    if (!pendingDelete) return commands;
+    return commands.filter((c) => c.id !== pendingDelete.cmd.id);
+  }, [commands, pendingDelete]);
+
+  const downloadPlatforms: CoverflowItem[] = useMemo(() => {
+    const findCmd = (trigger: string) =>
+      visibleCommands.find((c) => c.trigger.toLowerCase() === trigger);
+
+    return [
+      {
+        id: 'yt',
+        title: 'YouTube',
+        subtitle: 'Video, audio y búsqueda',
+        meta: `${prefix}${findCmd('yt')?.trigger || 'yt'} · ${prefix}play`,
+        accent: '#ff4d6a',
+        icon: <PlaySquare className="w-4 h-4" />,
+      },
+      {
+        id: 'tt',
+        title: 'TikTok',
+        subtitle: 'Sin marca y audio MP3',
+        meta: `${prefix}${findCmd('tt')?.trigger || 'tt'} · ${prefix}tta`,
+        accent: '#dceaff',
+        icon: <Music2 className="w-4 h-4" />,
+      },
+      {
+        id: 'x',
+        title: 'X / Twitter',
+        subtitle: 'Video y pista de audio',
+        meta: `${prefix}${findCmd('x')?.trigger || 'x'} · ${prefix}xa`,
+        accent: '#94a3b8',
+        icon: <Share2 className="w-4 h-4" />,
+      },
+      {
+        id: 'ig',
+        title: 'Instagram',
+        subtitle: 'Reels, carrusel y audio',
+        meta: `${prefix}${findCmd('ig')?.trigger || 'ig'} · ${prefix}iga`,
+        accent: '#f472b6',
+        icon: <Camera className="w-4 h-4" />,
+      },
+      {
+        id: 'fb',
+        title: 'Facebook',
+        subtitle: 'Fotos, reels y carrusel',
+        meta: `${prefix}${findCmd('fb')?.trigger || 'fb'} · ${prefix}fba`,
+        accent: '#60a5fa',
+        icon: <Globe className="w-4 h-4" />,
+      },
+      {
+        id: 'sp',
+        title: 'Spotify',
+        subtitle: 'Canciones, álbum y lista',
+        meta: `${prefix}${findCmd('sp')?.trigger || 'sp'}`,
+        accent: '#2ee6a8',
+        icon: <Disc3 className="w-4 h-4" />,
+      },
+      {
+        id: 'pin',
+        title: 'Pinterest',
+        subtitle: 'Foto, video y búsqueda',
+        meta: `${prefix}${findCmd('pin')?.trigger || 'pin'}`,
+        accent: '#fb7185',
+        icon: <Pin className="w-4 h-4" />,
+      },
+    ];
+  }, [visibleCommands, prefix]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return commands.filter((c) => {
+    return visibleCommands.filter((c) => {
       if (selectedTheme !== 'all' && c.category !== selectedTheme) {
         return false;
       }
@@ -128,7 +214,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
         c.category.toLowerCase().includes(q)
       );
     });
-  }, [commands, searchQuery, selectedTheme]);
+  }, [visibleCommands, searchQuery, selectedTheme]);
 
   const themeCounts = useMemo(() => {
     const counts: Record<BotCommandCategory, number> = {
@@ -139,11 +225,11 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
       moderacion: 0,
       general: 0,
     };
-    for (const cmd of commands) {
+    for (const cmd of visibleCommands) {
       counts[cmd.category] = (counts[cmd.category] || 0) + 1;
     }
     return counts;
-  }, [commands]);
+  }, [visibleCommands]);
 
   const groupedSections = useMemo(() => {
     return COMMAND_THEMES.map((theme) => ({
@@ -238,7 +324,7 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const commitDelete = async (id: string) => {
     try {
       const res = await fetch(`/api/commands/${id}`, { method: 'DELETE' });
       const data = await res.json();
@@ -248,6 +334,37 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
     } finally {
       setDeletingId(null);
     }
+  };
+
+  const handleDelete = async (id: string) => {
+    await commitDelete(id);
+  };
+
+  const scheduleSwipeDelete = (cmd: BotCommandRecord) => {
+    // Flush any previous pending delete immediately before scheduling a new one
+    if (pendingDelete) {
+      clearTimeout(pendingDelete.timerId);
+      void commitDelete(pendingDelete.cmd.id);
+    }
+    const timerId = setTimeout(() => {
+      setPendingDelete(null);
+      void commitDelete(cmd.id);
+    }, 5000);
+    setPendingDelete({ cmd, timerId });
+  };
+
+  const handleUndoDelete = () => {
+    if (!pendingDelete) return;
+    clearTimeout(pendingDelete.timerId);
+    setPendingDelete(null);
+  };
+
+  const handleDismissUndo = () => {
+    if (!pendingDelete) return;
+    clearTimeout(pendingDelete.timerId);
+    const id = pendingDelete.cmd.id;
+    setPendingDelete(null);
+    void commitDelete(id);
   };
 
   const runCommandTest = async (rawInput: string) => {
@@ -282,10 +399,15 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
     const isConfirmingDelete = deletingId === cmd.id;
 
     return (
-      <div
+      <SwipeToDeleteRow
         key={cmd.id}
-        className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-900/40 transition"
+        enabled={cmd.type === 'custom'}
+        onDelete={() => scheduleSwipeDelete(cmd)}
+        deleteLabel="Eliminar"
       >
+        <div
+          className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-900/40 transition"
+        >
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-2.5 flex-wrap">
             <code className="font-mono text-sm font-semibold text-[#2ee6a8]">
@@ -382,7 +504,8 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
             />
           </button>
         </div>
-      </div>
+        </div>
+      </SwipeToDeleteRow>
     );
   };
 
@@ -448,40 +571,68 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
           </form>
         </div>
 
-        {/* Theme Filter Navigation */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-1 border-t border-slate-800/80">
-          <button
-            type="button"
-            onClick={() => setSelectedTheme('all')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer ${
-              selectedTheme === 'all'
-                ? 'bg-[#2ee6a8]/15 text-[#2ee6a8] border border-[#2ee6a8]/35'
-                : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-900/60'
-            }`}
-          >
-            Todos <span className="font-mono text-[11px] opacity-80">({commands.length})</span>
-          </button>
+        {/* 06. Coverflow: Real supported download platforms */}
+        <div className="pt-2 border-t border-slate-800/80 space-y-2">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-medium text-slate-300">Plataformas de descarga</span>
+            <span className="font-mono text-slate-500">Toca la tarjeta central para filtrar</span>
+          </div>
+          <Coverflow
+            items={downloadPlatforms}
+            activeIndex={platformIndex}
+            onActiveChange={setPlatformIndex}
+            onSelect={(item) => {
+              const queryMap: Record<string, string> = {
+                yt: 'youtube',
+                tt: 'tiktok',
+                x: 'x',
+                ig: 'instagram',
+                fb: 'facebook',
+                sp: 'spotify',
+                pin: 'pinterest',
+              };
+              setSelectedTheme('descargas');
+              setSearchQuery(item.id === 'x' ? 'twitter' : queryMap[item.id] || item.title.toLowerCase());
+            }}
+          />
+        </div>
 
-          {COMMAND_THEMES.map((theme) => {
-            const count = themeCounts[theme.id] || 0;
-            const active = selectedTheme === theme.id;
-            return (
-              <button
-                key={theme.id}
-                type="button"
-                onClick={() => setSelectedTheme(theme.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition flex items-center gap-1.5 cursor-pointer ${
-                  active
-                    ? 'bg-[#2ee6a8]/15 text-[#2ee6a8] border border-[#2ee6a8]/35'
-                    : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-900/60'
-                }`}
-              >
-                <span className="font-mono text-[10px] opacity-75">{theme.code}</span>
-                <span>{theme.label}</span>
-                <span className="font-mono text-[11px] opacity-75">({count})</span>
-              </button>
-            );
-          })}
+        {/* 08. Momentum Slider: Theme Filter Navigation */}
+        <div className="pt-2 border-t border-slate-800/80">
+          <MomentumSlider className="gap-1.5 pb-0.5">
+            <button
+              type="button"
+              onClick={() => setSelectedTheme('all')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
+                selectedTheme === 'all'
+                  ? 'bg-[#2ee6a8]/15 text-[#2ee6a8] border border-[#2ee6a8]/35'
+                  : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-900/60'
+              }`}
+            >
+              Todos <span className="font-mono text-[11px] opacity-80">({visibleCommands.length})</span>
+            </button>
+
+            {COMMAND_THEMES.map((theme) => {
+              const count = themeCounts[theme.id] || 0;
+              const active = selectedTheme === theme.id;
+              return (
+                <button
+                  key={theme.id}
+                  type="button"
+                  onClick={() => setSelectedTheme(theme.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer ${
+                    active
+                      ? 'bg-[#2ee6a8]/15 text-[#2ee6a8] border border-[#2ee6a8]/35'
+                      : 'text-slate-400 hover:text-white border border-transparent hover:bg-slate-900/60'
+                  }`}
+                >
+                  <span className="font-mono text-[10px] opacity-75">{theme.code}</span>
+                  <span>{theme.label}</span>
+                  <span className="font-mono text-[11px] opacity-75">({count})</span>
+                </button>
+              );
+            })}
+          </MomentumSlider>
         </div>
 
         {/* Simulator Result Box */}
@@ -568,151 +719,165 @@ export const CommandsTab: React.FC<CommandsTabProps> = ({
         })
       )}
 
-      {/* Create / Edit Modal */}
-      {editingCommand !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl bg-[#0b111a] border border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-[#06090e]/70">
-              <h2 className="text-sm font-semibold text-white">
-                {editingCommand.id
-                  ? `Editar comando ${prefix}${editingCommand.trigger}`
-                  : 'Crear nuevo comando'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setEditingCommand(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+      {/* 01. Bottom Sheet: Create / Edit Command */}
+      <BottomSheet
+        isOpen={editingCommand !== null}
+        onClose={() => setEditingCommand(null)}
+        initialSnap="full"
+        title={
+          editingCommand?.id
+            ? `Editar comando ${prefix}${editingCommand.trigger}`
+            : 'Crear nuevo comando'
+        }
+        subtitle="Arrastra la barra superior para ajustar altura o cerrar"
+        headerRight={
+          <button
+            type="button"
+            onClick={() => setEditingCommand(null)}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            aria-label="Cerrar editor"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        }
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingCommand(null)}
+              className="px-3.5 py-2 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              form="command-editor-form"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#2ee6a8] text-[#06090e] hover:bg-[#2ee6a8]/90 transition cursor-pointer disabled:opacity-50"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{saving ? 'Guardando...' : 'Guardar en SQLite'}</span>
+            </button>
+          </div>
+        }
+      >
+        <form id="command-editor-form" onSubmit={handleSaveCommand} className="space-y-4">
+          {formError && (
+            <div className="p-3 rounded-xl bg-red-950/40 border border-[#ff4d6a]/40 text-xs text-[#ff4d6a] flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{formError}</span>
             </div>
+          )}
 
-            <form onSubmit={handleSaveCommand} className="p-6 space-y-4 overflow-y-auto">
-              {formError && (
-                <div className="p-3 rounded-xl bg-red-950/40 border border-[#ff4d6a]/40 text-xs text-[#ff4d6a] flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{formError}</span>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                    Palabra clave
-                  </label>
-                  <div className="flex rounded-xl bg-slate-950 border border-slate-700 focus-within:border-[#2ee6a8] overflow-hidden">
-                    <span className="px-3 py-2.5 bg-slate-900 border-r border-slate-800 font-mono text-xs text-[#2ee6a8] font-bold">
-                      {prefix}
-                    </span>
-                    <input
-                      type="text"
-                      value={formTrigger}
-                      onChange={(e) => setFormTrigger(e.target.value.replace(/\s+/g, ''))}
-                      disabled={editingCommand.type === 'system'}
-                      placeholder="menu"
-                      className="w-full bg-transparent px-3 py-2.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none disabled:opacity-60"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                    Tema / Categoría
-                  </label>
-                  <select
-                    value={formCategory}
-                    onChange={(e) => setFormCategory(e.target.value as BotCommandCategory)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#2ee6a8]"
-                  >
-                    {COMMAND_THEMES.map((theme) => (
-                      <option key={theme.id} value={theme.id}>
-                        {theme.code} {theme.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                  Modo de coincidencia
-                </label>
-                <select
-                  value={formMatchMode}
-                  onChange={(e) => setFormMatchMode(e.target.value === 'prefix' ? 'prefix' : 'exact')}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#2ee6a8]"
-                >
-                  <option value="exact">Palabra exacta</option>
-                  <option value="prefix">Por prefijo inicial</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                  Descripción corta
-                </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-medium text-slate-300 mb-1.5 block">
+                Palabra clave
+              </label>
+              <div className="flex rounded-xl bg-slate-950 border border-slate-700 focus-within:border-[#2ee6a8] overflow-hidden">
+                <span className="px-3 py-2.5 bg-slate-900 border-r border-slate-800 font-mono text-xs text-[#2ee6a8] font-bold">
+                  {prefix}
+                </span>
                 <input
                   type="text"
-                  value={formDescription}
-                  onChange={(e) => setFormDescription(e.target.value)}
-                  placeholder="Ej. Muestra horarios y servicios disponibles"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#2ee6a8]"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-300 mb-1.5 block">
-                  Respuesta que enviará el bot
-                </label>
-                <textarea
-                  rows={4}
-                  value={formResponse}
-                  onChange={(e) => setFormResponse(e.target.value)}
-                  placeholder="Escribe el mensaje de respuesta..."
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-[#2ee6a8]"
+                  value={formTrigger}
+                  onChange={(e) => setFormTrigger(e.target.value.replace(/\s+/g, ''))}
+                  disabled={editingCommand?.type === 'system'}
+                  placeholder="menu"
+                  className="w-full bg-transparent px-3 py-2.5 text-xs font-mono text-white placeholder-slate-500 focus:outline-none disabled:opacity-60"
                   required
                 />
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {TEMPLATE_VARIABLES.map((v) => (
-                    <button
-                      key={v.token}
-                      type="button"
-                      onClick={() =>
-                        setFormResponse(
-                          (prev) => `${prev}${prev.endsWith(' ') || prev === '' ? '' : ' '}${v.token}`
-                        )
-                      }
-                      className="px-2 py-1 rounded-md text-[10px] font-mono bg-slate-900 border border-slate-800 hover:border-[#2ee6a8]/50 text-[#dceaff] hover:text-[#2ee6a8] transition cursor-pointer"
-                      title={`Insertar ${v.token}`}
-                    >
-                      + {v.token}
-                    </button>
-                  ))}
-                </div>
               </div>
+            </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingCommand(null)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-400 hover:text-white cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#2ee6a8] text-[#06090e] hover:bg-[#2ee6a8]/90 transition cursor-pointer disabled:opacity-50"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{saving ? 'Guardando...' : 'Guardar en SQLite'}</span>
-                </button>
-              </div>
-            </form>
+            <div>
+              <label className="text-xs font-medium text-slate-300 mb-1.5 block">
+                Tema / Categoría
+              </label>
+              <select
+                value={formCategory}
+                onChange={(e) => setFormCategory(e.target.value as BotCommandCategory)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#2ee6a8]"
+              >
+                {COMMAND_THEMES.map((theme) => (
+                  <option key={theme.id} value={theme.id}>
+                    {theme.code} {theme.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-        </div>
-      )}
+
+          <div>
+            <label className="text-xs font-medium text-slate-300 mb-1.5 block">
+              Modo de coincidencia
+            </label>
+            <select
+              value={formMatchMode}
+              onChange={(e) => setFormMatchMode(e.target.value === 'prefix' ? 'prefix' : 'exact')}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-[#2ee6a8]"
+            >
+              <option value="exact">Palabra exacta</option>
+              <option value="prefix">Por prefijo inicial</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-slate-300 mb-1.5 block">
+              Descripción corta
+            </label>
+            <input
+              type="text"
+              value={formDescription}
+              onChange={(e) => setFormDescription(e.target.value)}
+              placeholder="Ej. Muestra horarios y servicios disponibles"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#2ee6a8]"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-slate-300 mb-1.5 block">
+              Respuesta que enviará el bot
+            </label>
+            <textarea
+              rows={5}
+              value={formResponse}
+              onChange={(e) => setFormResponse(e.target.value)}
+              placeholder="Escribe el mensaje de respuesta..."
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-[#2ee6a8]"
+              required
+            />
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {TEMPLATE_VARIABLES.map((v) => (
+                <button
+                  key={v.token}
+                  type="button"
+                  onClick={() =>
+                    setFormResponse(
+                      (prev) => `${prev}${prev.endsWith(' ') || prev === '' ? '' : ' '}${v.token}`
+                    )
+                  }
+                  className="px-2 py-1 rounded-md text-[10px] font-mono bg-slate-900 border border-slate-800 hover:border-[#2ee6a8]/50 text-[#dceaff] hover:text-[#2ee6a8] transition cursor-pointer"
+                  title={`Insertar ${v.token}`}
+                >
+                  + {v.token}
+                </button>
+              ))}
+            </div>
+          </div>
+        </form>
+      </BottomSheet>
+
+      {/* Undo toast for Swipe-to-Delete */}
+      <UndoToast
+        message={
+          pendingDelete
+            ? `Eliminado ${prefix}${pendingDelete.cmd.trigger}`
+            : null
+        }
+        onUndo={handleUndoDelete}
+        onDismiss={handleDismissUndo}
+      />
     </div>
   );
 };

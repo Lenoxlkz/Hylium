@@ -150,3 +150,33 @@ body {
   border-color: rgba(255, 77, 106, 0.45);
   text-shadow: 0 0 16px rgba(255, 77, 106, 0.6);
 }
+
+/* Hide scrollbars cleanly for horizontal sliders and coverflow tracks */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Coverflow 3D stage perspective */
+.coverflow-stage {
+  perspective: 1100px;
+  transform-style: preserve-3d;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit_path.active {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+

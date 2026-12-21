@@ -6,10 +6,13 @@ import {
   Settings,
   Sparkles,
   Image as ImageIcon,
+  Maximize2,
 } from 'lucide-react';
 import { GatewayStatusBar } from './components/GatewayStatusBar';
+import { HyliumLogo } from './components/HyliumLogo';
 import { TutorialModal } from './components/TutorialModal';
 import { WallpaperModal, BackgroundFormat } from './components/WallpaperModal';
+import { FullscreenViewer } from './components/gestures/FullscreenViewer';
 import { PairingTab } from './components/PairingTab';
 import { CommandsTab } from './components/CommandsTab';
 import { LogsTab } from './components/LogsTab';
@@ -23,7 +26,7 @@ import type {
 } from './types/bot';
 
 const DEFAULT_SETTINGS: BotSettings = {
-  botName: 'WhatsApp Bot Bridge',
+  botName: 'Hylium Bot',
   prefix: '!',
   replySelf: true,
   replyOthers: true,
@@ -44,9 +47,10 @@ export function App() {
   const [logs, setLogs] = useState<BotLogRecord[]>([]);
   const [settings, setSettings] = useState<BotSettings>(DEFAULT_SETTINGS);
 
-  // Modals
+  // Modals & Fullscreen viewer
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [isWallpaperModalOpen, setIsWallpaperModalOpen] = useState(false);
+  const [isWallpaperViewerOpen, setIsWallpaperViewerOpen] = useState(false);
 
   // Background Wallpaper state: clean void by default unless set by user
   const [rawBgUrl, setRawBgUrl] = useState<string>(() => {
@@ -187,26 +191,36 @@ export function App() {
           {/* Zone 1: Brand + Mobile Utilities */}
           <div className="flex items-center justify-between w-full lg:w-auto gap-3">
             <div className="flex items-center gap-2.5 shrink-0">
-              <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700/70 flex items-center justify-center text-[#dceaff] shadow-[0_0_12px_rgba(220,234,255,0.2)]">
-                <Smartphone className="w-4 h-4" />
-              </div>
+              <HyliumLogo size={36} className="shrink-0 drop-shadow-[0_0_14px_rgba(46,230,168,0.18)]" />
               <div className="whitespace-nowrap">
-                <span className="font-semibold text-white tracking-tight text-sm block leading-tight">
-                  {settings.botName || 'WhatsApp Bot Bridge'}
+                <span className="font-semibold text-white tracking-tight text-[15px] block leading-tight">
+                  {settings.botName || 'Hylium Bot'}
                 </span>
                 <span className="text-[11px] text-slate-400 block leading-tight">
-                  Baileys + SQLite local
+                  Asistente y descargas para WhatsApp
                 </span>
               </div>
             </div>
 
             <div className="flex lg:hidden items-center gap-2">
               <GatewayStatusBar botStatus={botStatus} />
+              {resolvedBgUrl && (
+                <button
+                  type="button"
+                  onClick={() => setIsWallpaperViewerOpen(true)}
+                  className="p-2 text-slate-300 hover:text-white rounded-lg bg-slate-900 border border-slate-800 transition cursor-pointer"
+                  title="Ver fondo a pantalla completa"
+                  aria-label="Ver fondo a pantalla completa"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setIsWallpaperModalOpen(true)}
                 className="p-2 text-slate-300 hover:text-white rounded-lg bg-slate-900 border border-slate-800 transition cursor-pointer"
                 title="Cambiar fondo 9:16"
+                aria-label="Cambiar fondo 9:16"
               >
                 <ImageIcon className="w-4 h-4" />
               </button>
@@ -215,6 +229,7 @@ export function App() {
                 onClick={() => setIsTutorialOpen(true)}
                 className="p-2 text-[#dceaff] rounded-lg bg-[#0b111a] border border-[#dceaff]/30 transition cursor-pointer"
                 title="Tutorial de uso"
+                aria-label="Tutorial de uso"
               >
                 <Sparkles className="w-4 h-4" />
               </button>
@@ -250,6 +265,18 @@ export function App() {
           {/* Zone 3: Desktop Status + Wallpaper + Tutorial */}
           <div className="hidden lg:flex items-center gap-2 shrink-0">
             <GatewayStatusBar botStatus={botStatus} />
+
+            {resolvedBgUrl && (
+              <button
+                type="button"
+                onClick={() => setIsWallpaperViewerOpen(true)}
+                className="p-1.5 rounded-lg border border-slate-800 bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white transition shrink-0 cursor-pointer"
+                title="Ver fondo a pantalla completa"
+                aria-label="Ver fondo a pantalla completa"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -319,11 +346,9 @@ export function App() {
       <footer className="relative z-10 border-t border-slate-800/80 py-3.5 px-4 text-center text-xs text-slate-500 bg-[#06090e]/70 backdrop-blur-sm">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[11px] flex-wrap justify-center">
-            <span>Ecosistema Bot WhatsApp</span>
+            <span className="text-slate-300 font-medium">Hylium Bot</span>
             <span aria-hidden="true">·</span>
-            <span className="text-slate-400">Baileys integrado</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-slate-400">SQLite local autoalojado</span>
+            <span className="text-slate-400">Automatización y descargas en WhatsApp</span>
           </div>
           <div className="text-[11px] font-mono text-slate-400">
             Prefijo activo: <span className="text-[#2ee6a8] font-bold">{settings.prefix}</span>
@@ -351,6 +376,14 @@ export function App() {
         currentFormat={bgFormat}
         onSaveBg={handleSaveBg}
         onRemoveBg={handleRemoveBg}
+      />
+
+      <FullscreenViewer
+        isOpen={isWallpaperViewerOpen}
+        onClose={() => setIsWallpaperViewerOpen(false)}
+        imageUrl={resolvedBgUrl}
+        alt="Vista completa del fondo"
+        caption="Arrastra hacia abajo para cerrar la vista completa"
       />
     </div>
   );

@@ -13,6 +13,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 
+import { SwipeDeck } from './gestures/SwipeDeck';
+
 interface TutorialModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -83,19 +85,19 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({
 
           <div className="flex items-center gap-2 p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs text-slate-400">
             <Lock className="w-4 h-4 text-[#2ee6a8] shrink-0" />
-            <span>Las llaves Signal de tu sesión se guardan únicamente en tu archivo SQLite local.</span>
+            <span>Las llaves Signal de tu sesión se guardan únicamente en tu base local.</span>
           </div>
         </div>
       ),
     },
     {
       stepNumber: '02',
-      title: 'Generación del código orbital (Pairing Code)',
+      title: 'Generación del código orbital',
       subtitle: 'Solicitud segura de 8 caracteres',
       content: (
         <div className="space-y-4">
           <p className="text-sm text-slate-300 leading-relaxed">
-            Al pulsar <strong>«Siguiente»</strong>, el motor integrado Baileys abre una conexión cifrada con WhatsApp y solicita un código único de 8 caracteres agrupados en 4 y 4.
+            Al pulsar <strong>«Siguiente»</strong>, Hylium Bot abre una conexión cifrada con WhatsApp y solicita un código único de 8 caracteres agrupados en 4 y 4.
           </p>
 
           {/* Interactive Orbit mini animation */}
@@ -189,12 +191,12 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({
     },
     {
       stepNumber: '04',
-      title: 'Sesión guardada en SQLite y Bot Activo',
+      title: 'Sesión guardada y Bot Activo',
       subtitle: 'Listo para ejecutar comandos en tu servidor',
       content: (
         <div className="space-y-4">
           <p className="text-sm text-slate-300 leading-relaxed">
-            Una vez que introduces los 8 caracteres en tu teléfono, el bot queda conectado de forma persistente en tu servidor local y comienza a escuchar tus comandos.
+            Una vez que introduces los 8 caracteres en tu teléfono, Hylium Bot queda conectado de forma persistente en tu servidor local y comienza a escuchar tus comandos.
           </p>
 
           <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
@@ -216,12 +218,29 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({
           </div>
 
           <div className="text-xs text-slate-400 text-center">
-            Prueba enviando <strong>!ping</strong> o <strong>!status</strong> en WhatsApp o desde la pestaña <strong>Comandos</strong>.
+            Prueba enviando <strong>!ping</strong> o <strong>!ayuda</strong> en WhatsApp o desde la pestaña <strong>Comandos</strong>.
           </div>
         </div>
       ),
     },
   ];
+
+  const deckCards = steps.map((step) => ({
+    id: step.stepNumber,
+    content: (
+      <div className="space-y-3.5">
+        <div>
+          <span className="text-[10px] font-mono uppercase tracking-widest text-[#2ee6a8]">
+            {step.stepNumber} · {step.subtitle}
+          </span>
+          <h3 className="text-base sm:text-lg font-bold text-white mt-0.5 leading-snug">
+            {step.title}
+          </h3>
+        </div>
+        {step.content}
+      </div>
+    ),
+  }));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
@@ -237,14 +256,15 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({
                 Guía de Vinculación Paso a Paso
               </h2>
               <p className="text-[11px] text-slate-400">
-                Vincula tu WhatsApp sin escanear códigos QR
+                Desliza cada tarjeta o avanza con los botones
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
             title="Cerrar tutorial"
           >
             <X className="w-4 h-4" />
@@ -257,8 +277,9 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({
             {steps.map((s, index) => (
               <button
                 key={s.stepNumber}
+                type="button"
                 onClick={() => setCurrentStep(index)}
-                className={`flex items-center gap-1 text-xs font-mono px-2.5 py-1 rounded-md transition ${
+                className={`flex items-center gap-1 text-xs font-mono px-2.5 py-1 rounded-md transition cursor-pointer ${
                   currentStep === index
                     ? 'bg-[#dceaff]/15 text-[#dceaff] border border-[#dceaff]/30 font-bold'
                     : currentStep > index
@@ -281,18 +302,17 @@ export const TutorialModal: React.FC<TutorialModalProps> = ({
           </span>
         </div>
 
-        {/* Step Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-4">
-          <div>
-            <span className="text-[10px] font-mono uppercase tracking-widest text-[#2ee6a8]">
-              {steps[currentStep].subtitle}
-            </span>
-            <h3 className="text-lg font-bold text-white mt-0.5">
-              {steps[currentStep].title}
-            </h3>
-          </div>
-
-          {steps[currentStep].content}
+        {/* Swipe Deck Body */}
+        <div className="px-5 py-5 overflow-y-auto overflow-x-hidden flex-1">
+          <SwipeDeck
+            cards={deckCards}
+            activeIndex={currentStep}
+            onIndexChange={setCurrentStep}
+            onComplete={() => {
+              onClose();
+              if (onStartPairing) onStartPairing();
+            }}
+          />
         </div>
 
         {/* Footer Navigation */}
