@@ -4,6 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
+import {
+  downloadToFileChunked,
+  MAX_DOC_MEDIA_BYTES,
+  MAX_DOC_MEDIA_MB,
+  sanitizeMp4Filename,
+} from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -43,6 +49,11 @@ export interface DownloadedPinterestItem {
   index: number;
   mediaType: 'image' | 'video';
   buffer: Buffer;
+  filePath?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  asDocument?: boolean;
+  cleanup?: () => void;
   mimetype: string;
   width?: number;
   height?: number;
@@ -605,7 +616,10 @@ async function resolveBestHlsStreams(masterUrl: string): Promise<{ videoUrl: str
   }
 }
 
-async function downloadPinterestVideo(ref: PinterestMediaRef): Promise<DownloadedPinterestItem> {
+async function downloadPinterestVideo(
+  ref: PinterestMediaRef,
+  titleHint: string
+): Promise<DownloadedPinterestItem> {
   if (!isAllowedPinMediaUrl(ref.url)) {
     throw new Error('URL de video de Pinterest no permitida.');
   }
@@ -616,6 +630,7 @@ async function downloadPinterestVideo(ref: PinterestMediaRef): Promise<Downloade
   const hasFfmpeg = await checkBinary('ffmpeg', '-version');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hylium-pin-'));
   const outMp4 = path.join(tmpDir, 'video.mp4');
+  let keepTmpDir = false;
 
   try {
     if (ref.isHls) {
@@ -640,7 +655,7 @@ async function downloadPinterestVideo(ref: PinterestMediaRef): Promise<Downloade
             '-movflags', '+faststart',
             outMp4,
           ],
-          { timeout: 60_000, maxBuffer: 2 * 1024 * 1024 }
+          { timeout: 120_000, maxBuffer: 2 * 1024 * 1024 }
         );
       } catch {
         await execFileAsync(
@@ -657,41 +672,55 @@ async function downloadPinterestVideo(ref: PinterestMediaRef): Promise<Downloade
             '-movflags', '+faststart',
             outMp4,
           ],
-          { timeout: 90_000, maxBuffer: 2 * 1024 * 1024 }
+          { timeout: 120_000, maxBuffer: 2 * 1024 * 1024 }
         );
       }
     } else {
-      const res = await fetch(ref.url, {
+      await downloadToFileChunked(ref.url, outMp4, {
+        maxBytes: MAX_DOC_MEDIA_BYTES,
         headers: { 'User-Agent': BROWSER_UA, Referer: 'https://www.pinterest.com/' },
-        signal: AbortSignal.timeout(30_000),
+        timeoutMs: 90_000,
+        validateUrl: isAllowedPinMediaUrl,
+        logLabel: 'Pinterest',
       });
-      if (!res.ok) {
-        throw new Error(`Video de Pinterest respondió HTTP ${res.status}.`);
-      }
-      const len = Number(res.headers.get('content-length') || 0);
-      if (len > MAX_MEDIA_BYTES) {
-        throw new Error(`El video supera el límite configurado (${MAX_MEDIA_MB} MB).`);
-      }
-      const buf = Buffer.from(await res.arrayBuffer());
-      fs.writeFileSync(outMp4, buf);
     }
 
     const stat = fs.statSync(outMp4);
     if (stat.size === 0) {
       throw new Error('El video descargado de Pinterest está vacío.');
     }
-    if (stat.size > MAX_MEDIA_BYTES) {
-      throw new Error(`El video (${Math.round(stat.size / 1024 / 1024)} MB) supera el límite de ${MAX_MEDIA_MB} MB.`);
+    if (stat.size > MAX_DOC_MEDIA_BYTES) {
+      throw new Error(
+        `El video (${(stat.size / 1024 / 1024).toFixed(1)} MB) supera el límite máximo de ${MAX_DOC_MEDIA_MB} MB.`
+      );
     }
 
     const probed = hasFfmpeg ? await probeMp4(outMp4) : {};
     const jpegThumbnail = hasFfmpeg ? await generateThumb(outMp4, tmpDir) : undefined;
-    const buffer = fs.readFileSync(outMp4);
+    const asDocument = stat.size > MAX_MEDIA_BYTES;
+    let buffer: Buffer = Buffer.alloc(0);
+    let filePath: string | undefined;
+    let fileName: string | undefined;
+    let cleanup: (() => void) | undefined;
+
+    if (asDocument) {
+      keepTmpDir = true;
+      filePath = outMp4;
+      fileName = sanitizeMp4Filename(titleHint, 'pinterest-video');
+      cleanup = () => fs.rmSync(tmpDir, { recursive: true, force: true });
+    } else {
+      buffer = fs.readFileSync(outMp4);
+    }
 
     return {
       index: ref.index,
       mediaType: 'video',
       buffer,
+      filePath,
+      fileName,
+      sizeBytes: stat.size,
+      asDocument,
+      cleanup,
       mimetype: 'video/mp4',
       width: probed.width || ref.width,
       height: probed.height || ref.height,
@@ -699,7 +728,9 @@ async function downloadPinterestVideo(ref: PinterestMediaRef): Promise<Downloade
       jpegThumbnail,
     };
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (!keepTmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -709,13 +740,14 @@ export async function downloadPinterestMedia(rawInput: string): Promise<Download
 
   for (const ref of meta.items) {
     if (ref.mediaType === 'video') {
-      items.push(await downloadPinterestVideo(ref));
+      items.push(await downloadPinterestVideo(ref, meta.title));
     } else {
       const img = await fetchImageBuffer(ref.url, ref.fallbackUrl);
       items.push({
         index: ref.index,
         mediaType: 'image',
         buffer: img.buffer,
+        sizeBytes: img.buffer.length,
         mimetype: img.mimetype,
         width: ref.width,
         height: ref.height,

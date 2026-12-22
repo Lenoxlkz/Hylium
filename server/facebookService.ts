@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
-import { downloadBufferChunked } from './chunkedDownload.js';
+import {
+  downloadBufferChunked,
+  downloadToFileChunked,
+  MAX_DOC_MEDIA_BYTES,
+  MAX_DOC_MEDIA_MB,
+  sanitizeMp4Filename,
+} from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -48,6 +54,11 @@ export interface DownloadedFacebookMediaItem {
   index: number;
   mediaType: 'image' | 'video';
   buffer: Buffer;
+  filePath?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  asDocument?: boolean;
+  cleanup?: () => void;
   mimetype: string;
   width: number;
   height: number;
@@ -980,7 +991,7 @@ async function runYtDlpFacebook(url: string, jobDir: string, mode: 'video' | 'au
     '--no-warnings',
     '--restrict-filenames',
     '--max-filesize',
-    `${MAX_MEDIA_MB}M`,
+    `${mode === 'video' ? MAX_DOC_MEDIA_MB : MAX_MEDIA_MB}M`,
     '-o',
     outTpl,
   ];
@@ -994,7 +1005,7 @@ async function runYtDlpFacebook(url: string, jobDir: string, mode: 'video' | 'au
   }
   args.push('--', url);
 
-  await execFileAsync(bin, args, { timeout: 90_000, maxBuffer: 4 * 1024 * 1024 });
+  await execFileAsync(bin, args, { timeout: mode === 'video' ? 180_000 : 90_000, maxBuffer: 4 * 1024 * 1024 });
   const files = fs
     .readdirSync(jobDir)
     .filter((f) => f.startsWith('fb-source.') && !f.endsWith('.part') && !f.endsWith('.ytdl'));
@@ -1034,9 +1045,10 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
 
   if (resolved) {
     const isSingle = resolved.items.length === 1;
-    const maxItemBytes = isSingle ? MAX_MEDIA_BYTES : MAX_CAROUSEL_ITEM_BYTES;
+    const maxItemBytes = isSingle ? MAX_DOC_MEDIA_BYTES : MAX_CAROUSEL_ITEM_BYTES;
     const specs = resolved.items.slice(0, 20);
     const results: Array<DownloadedFacebookMediaItem | null> = new Array(specs.length).fill(null);
+    let lastItemError = '';
 
     const concurrency = 4;
     let nextIdx = 0;
@@ -1046,6 +1058,84 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
         if (idx >= specs.length) break;
         const spec = specs[idx];
         try {
+          if (isSingle && spec.type === 'video') {
+            const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-fbv-'));
+            let keepJobDir = false;
+            try {
+              const tmpMp4 = path.join(jobDir, 'v.mp4');
+              const dlOpts = {
+                maxBytes: maxItemBytes,
+                headers: {
+                  'User-Agent': FB_SSR_UA,
+                  Accept: 'video/mp4,video/*;q=0.9,*/*;q=0.8',
+                },
+                timeoutMs: 90_000,
+                validateUrl: isAllowedFbMediaHost,
+                logLabel: 'Facebook',
+              };
+              let dl;
+              try {
+                dl = await downloadToFileChunked(spec.url, tmpMp4, dlOpts);
+              } catch (primaryErr) {
+                if (!spec.fallbackUrl) throw primaryErr;
+                dl = await downloadToFileChunked(spec.fallbackUrl, tmpMp4, dlOpts);
+              }
+
+              let width = spec.width;
+              let height = spec.height;
+              let seconds = spec.durationSeconds;
+              let jpegThumbnail: Buffer | undefined;
+
+              if (hasFfmpeg) {
+                const [probe, thumb] = await Promise.all([
+                  hasFfprobe ? probeMediaInfo(tmpMp4) : Promise.resolve(null),
+                  extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg')),
+                ]);
+                if (probe?.width) width = probe.width;
+                if (probe?.height) height = probe.height;
+                if (probe?.durationSeconds) seconds = probe.durationSeconds;
+                jpegThumbnail = thumb;
+              }
+
+              const actualBytes = dl.totalBytes || fs.statSync(tmpMp4).size;
+              if (actualBytes > MAX_MEDIA_BYTES) {
+                keepJobDir = true;
+                results[idx] = {
+                  index: idx + 1,
+                  mediaType: 'video',
+                  buffer: Buffer.alloc(0),
+                  filePath: tmpMp4,
+                  fileName: sanitizeMp4Filename(resolved!.meta.title, `facebook-${resolved!.meta.postId}`),
+                  sizeBytes: actualBytes,
+                  asDocument: true,
+                  cleanup: () => fs.rmSync(jobDir, { recursive: true, force: true }),
+                  mimetype: 'video/mp4',
+                  width,
+                  height,
+                  seconds,
+                  jpegThumbnail,
+                };
+              } else {
+                results[idx] = {
+                  index: idx + 1,
+                  mediaType: 'video',
+                  buffer: fs.readFileSync(tmpMp4),
+                  sizeBytes: actualBytes,
+                  mimetype: 'video/mp4',
+                  width,
+                  height,
+                  seconds,
+                  jpegThumbnail,
+                };
+              }
+              continue;
+            } finally {
+              if (!keepJobDir) {
+                fs.rmSync(jobDir, { recursive: true, force: true });
+              }
+            }
+          }
+
           let downloaded: { buffer: Buffer; mimetype: string };
           try {
             downloaded = await downloadFbBuffer(spec.url, spec.type, maxItemBytes);
@@ -1057,41 +1147,19 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
             }
           }
 
-          let jpegThumbnail: Buffer | undefined;
-          let width = spec.width;
-          let height = spec.height;
-          let seconds = spec.durationSeconds;
-
-          if (isSingle && spec.type === 'video' && hasFfmpeg) {
-            const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-fbv-'));
-            try {
-              const tmpMp4 = path.join(jobDir, 'v.mp4');
-              fs.writeFileSync(tmpMp4, downloaded.buffer);
-              const [probe, thumb] = await Promise.all([
-                hasFfprobe ? probeMediaInfo(tmpMp4) : Promise.resolve(null),
-                extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg')),
-              ]);
-              if (probe?.width) width = probe.width;
-              if (probe?.height) height = probe.height;
-              if (probe?.durationSeconds) seconds = probe.durationSeconds;
-              jpegThumbnail = thumb;
-            } finally {
-              fs.rmSync(jobDir, { recursive: true, force: true });
-            }
-          }
-
           results[idx] = {
             index: idx + 1,
             mediaType: spec.type,
             buffer: downloaded.buffer,
+            sizeBytes: downloaded.buffer.length,
             mimetype: downloaded.mimetype,
-            width,
-            height,
-            seconds,
-            jpegThumbnail,
+            width: spec.width,
+            height: spec.height,
+            seconds: spec.durationSeconds,
           };
         } catch (err: any) {
-          console.warn(`[Facebook] item #${idx + 1} (${spec.type}) fallo:`, err?.message || err);
+          lastItemError = err?.message || String(err);
+          console.warn(`[Facebook] item #${idx + 1} (${spec.type}) fallo:`, lastItemError);
         }
       }
     });
@@ -1099,14 +1167,16 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
     await Promise.all(workers);
     const items = results.filter((x): x is DownloadedFacebookMediaItem => Boolean(x));
     if (items.length === 0) {
-      throw new Error('No se pudo descargar ningún archivo multimedia de Facebook.');
+      throw new Error(lastItemError || 'No se pudo descargar ningún archivo multimedia de Facebook.');
     }
 
     const videosCount = items.filter((x) => x.mediaType === 'video').length;
     const photosCount = items.length - videosCount;
+    const docCount = items.filter((x) => x.asDocument).length;
     const cookieState = loadFacebookCookies().source;
     console.log(
-      `[Facebook] media OK engine=${resolved.engine} cookies=${cookieState} count=${items.length}/${specs.length} videos=${videosCount} photos=${photosCount}`
+      `[Facebook] media OK engine=${resolved.engine} cookies=${cookieState} count=${items.length}/${specs.length} videos=${videosCount} photos=${photosCount}` +
+        (docCount > 0 ? ` asDocument=${docCount}` : '')
     );
 
     return {
@@ -1125,21 +1195,35 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
   // Optional yt-dlp fallback
   if (hasYtDlp) {
     const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-fbyt-'));
+    let keepJobDir = false;
     try {
       const sourcePath = await runYtDlpFacebook(target.url, jobDir, 'video');
       const stats = fs.statSync(sourcePath);
-      if (stats.size > MAX_MEDIA_BYTES) {
+      if (stats.size > MAX_DOC_MEDIA_BYTES) {
         throw new Error(
-          `El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite (${MAX_MEDIA_MB} MB).`
+          `El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite máximo (${MAX_DOC_MEDIA_MB} MB).`
         );
       }
       const [probe, thumb] = await Promise.all([
         hasFfprobe ? probeMediaInfo(sourcePath) : Promise.resolve(null),
         hasFfmpeg ? extractVideoFrameJpeg(sourcePath, path.join(jobDir, 't.jpg')) : Promise.resolve(undefined),
       ]);
-      const buffer = fs.readFileSync(sourcePath);
+      const asDocument = stats.size > MAX_MEDIA_BYTES;
+      let buffer: Buffer = Buffer.alloc(0);
+      let filePath: string | undefined;
+      let fileName: string | undefined;
+      let cleanup: (() => void) | undefined;
+      if (asDocument) {
+        keepJobDir = true;
+        filePath = sourcePath;
+        fileName = sanitizeMp4Filename(`facebook-${target.hintId || 'video'}`, 'facebook-video');
+        cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+      } else {
+        buffer = fs.readFileSync(sourcePath);
+      }
       console.log(
-        `[Facebook] media OK engine=yt-dlp count=1/1 sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}`
+        `[Facebook] media OK engine=yt-dlp count=1/1 sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}` +
+          (asDocument ? ' asDocument=true' : '')
       );
       return {
         kind: 'media',
@@ -1158,6 +1242,11 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
             index: 1,
             mediaType: 'video',
             buffer,
+            filePath,
+            fileName,
+            sizeBytes: stats.size,
+            asDocument,
+            cleanup,
             mimetype: 'video/mp4',
             width: probe?.width || 0,
             height: probe?.height || 0,
@@ -1168,7 +1257,9 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
         engine: 'yt-dlp',
       };
     } finally {
-      fs.rmSync(jobDir, { recursive: true, force: true });
+      if (!keepJobDir) {
+        fs.rmSync(jobDir, { recursive: true, force: true });
+      }
     }
   }
 

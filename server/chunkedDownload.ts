@@ -7,6 +7,16 @@ export const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB per chunk
 export const DEFAULT_CHUNK_CONCURRENCY = 3;
 const MIN_SIZE_FOR_CHUNKED_BYTES = 6 * 1024 * 1024; // 6 MB threshold
 
+export const MAX_INLINE_MEDIA_MB = Math.max(10, Math.min(95, Number(process.env.YT_MAX_MEDIA_MB) || 55));
+export const MAX_INLINE_MEDIA_BYTES = MAX_INLINE_MEDIA_MB * 1024 * 1024;
+
+// Upper cap for videos sent as downloadable MP4 documents (never buffered in RAM)
+export const MAX_DOC_MEDIA_MB = Math.max(
+  MAX_INLINE_MEDIA_MB,
+  Math.min(1024, Number(process.env.MAX_DOC_MEDIA_MB) || 700)
+);
+export const MAX_DOC_MEDIA_BYTES = MAX_DOC_MEDIA_MB * 1024 * 1024;
+
 export interface ChunkedDownloadOptions {
   maxBytes: number;
   headers?: Record<string, string>;
@@ -15,6 +25,7 @@ export interface ChunkedDownloadOptions {
   timeoutMs?: number;
   retriesPerChunk?: number;
   validateUrl?: (url: string) => boolean;
+  logLabel?: string;
 }
 
 export interface ChunkedDownloadResult {
@@ -25,8 +36,38 @@ export interface ChunkedDownloadResult {
   chunksCount: number;
 }
 
-function formatMb(bytes: number): string {
+export function formatMb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+export function sanitizeMp4Filename(title: string, fallback = 'video'): string {
+  const cleaned = String(title || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s._-]+/gu, ' ')
+    .replace(/\.{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s_-]+|[.\s_-]+$/g, '')
+    .trim()
+    .slice(0, 68)
+    .replace(/\.mp4$/i, '')
+    .trim();
+  const base = cleaned || fallback;
+  return `${base}.mp4`;
+}
+
+export function checkDiskSpaceForBytes(dir: string, requiredBytes: number): { ok: boolean; freeBytes?: number } {
+  try {
+    if (typeof fs.statfsSync !== 'function') return { ok: true };
+    const stat = fs.statfsSync(dir);
+    const freeBytes = Number(stat.bavail) * Number(stat.bsize);
+    if (!Number.isFinite(freeBytes) || freeBytes <= 0) return { ok: true };
+    // Keep at least 64 MB breathing room + 15% overhead for Baileys encrypted upload temp file
+    const needed = Math.ceil(requiredBytes * 1.15) + 64 * 1024 * 1024;
+    return { ok: freeBytes >= needed, freeBytes };
+  } catch {
+    return { ok: true };
+  }
 }
 
 function parseTotalFromContentRange(header: string | null): number | null {
@@ -41,6 +82,23 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function computeAdaptiveTimeoutMs(totalBytes: number | null, baseTimeoutMs: number): number {
+  if (!totalBytes || totalBytes <= 15 * 1024 * 1024) return baseTimeoutMs;
+  // Assume a conservative ~768 KB/s sustained floor so large videos (200-700 MB) don't abort mid-way
+  const estimatedMs = Math.ceil(totalBytes / (768 * 1024)) * 1000;
+  return Math.max(baseTimeoutMs, Math.min(10 * 60_000, estimatedMs));
+}
+
+function buildOversizeError(actualBytes: number | null, maxBytes: number): Error {
+  const limitMb = Math.round(maxBytes / (1024 * 1024));
+  if (actualBytes && actualBytes > 0) {
+    return new Error(
+      `El archivo pesa ${formatMb(actualBytes)} MB y supera el límite máximo permitido (${limitMb} MB).`
+    );
+  }
+  return new Error(`El archivo supera el límite máximo permitido (${limitMb} MB).`);
+}
+
 async function probeRemoteFile(
   url: string,
   headers: Record<string, string>,
@@ -52,7 +110,7 @@ async function probeRemoteFile(
   contentType: string;
   finalUrl: string;
 }> {
-  const probeTimeout = Math.min(10_000, Math.max(4_000, Math.floor(timeoutMs / 3)));
+  const probeTimeout = Math.min(12_000, Math.max(4_000, Math.floor(timeoutMs / 3)));
 
   try {
     const headRes = await fetch(url, {
@@ -127,7 +185,6 @@ async function probeRemoteFile(
     }
   } catch (err: any) {
     if (err?.message?.includes('dominios permitidos')) throw err;
-    // Proceed without probe; single-stream download will surface exact HTTP error
   }
 
   return {
@@ -145,7 +202,7 @@ async function downloadSingleStreamToFile(
 ): Promise<ChunkedDownloadResult> {
   const { maxBytes, headers = {}, timeoutMs = 60_000, validateUrl } = options;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -165,9 +222,20 @@ async function downloadSingleStreamToFile(
     const contentLen = Number(res.headers.get('content-length') || 0);
     if (contentLen > maxBytes) {
       res.body.cancel().catch(() => {});
-      throw new Error(
-        `El archivo pesa ${formatMb(contentLen)} MB y supera el límite permitido (${Math.round(maxBytes / 1024 / 1024)} MB).`
-      );
+      throw buildOversizeError(contentLen, maxBytes);
+    }
+
+    if (contentLen > 20 * 1024 * 1024) {
+      const space = checkDiskSpaceForBytes(path.dirname(destPath), contentLen);
+      if (!space.ok) {
+        res.body.cancel().catch(() => {});
+        throw new Error(
+          `Espacio insuficiente en disco para descargar ${formatMb(contentLen)} MB` +
+            (space.freeBytes ? ` (${formatMb(space.freeBytes)} MB libres).` : '.')
+        );
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), computeAdaptiveTimeoutMs(contentLen, timeoutMs));
     }
 
     const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -192,11 +260,7 @@ async function downloadSingleStreamToFile(
               if (total > maxBytes) {
                 writer.destroy();
                 reader.cancel().catch(() => {});
-                reject(
-                  new Error(
-                    `El archivo supera el límite permitido (${Math.round(maxBytes / 1024 / 1024)} MB).`
-                  )
-                );
+                reject(buildOversizeError(total, maxBytes));
                 return;
               }
               if (!writer.write(Buffer.from(value))) {
@@ -235,7 +299,7 @@ async function fetchChunkWithRetry(
   start: number,
   end: number,
   headers: Record<string, string>,
-  timeoutMs: number,
+  chunkTimeoutMs: number,
   retries: number,
   validateUrl?: (u: string) => boolean
 ): Promise<Buffer> {
@@ -250,7 +314,7 @@ async function fetchChunkWithRetry(
           ...headers,
           Range: `bytes=${start}-${end}`,
         },
-        signal: AbortSignal.timeout(Math.min(35_000, timeoutMs)),
+        signal: AbortSignal.timeout(chunkTimeoutMs),
       });
 
       if (res.url && validateUrl && !validateUrl(res.url)) {
@@ -263,8 +327,7 @@ async function fetchChunkWithRetry(
         if (res.status === 429 || res.status >= 500) {
           throw new Error(`HTTP ${res.status} en fragmento ${start}-${end}`);
         }
-        const nonRetryable = new Error(`RANGE_UNSUPPORTED:${res.status}`);
-        throw nonRetryable;
+        throw new Error(`RANGE_UNSUPPORTED:${res.status}`);
       }
 
       const buf = Buffer.from(await res.arrayBuffer());
@@ -281,7 +344,7 @@ async function fetchChunkWithRetry(
         throw err;
       }
       if (attempt < retries) {
-        await sleep(300 * (attempt + 1));
+        await sleep(350 * (attempt + 1));
       }
     }
   }
@@ -298,25 +361,32 @@ export async function downloadToFileChunked(
     maxBytes,
     headers = {},
     chunkBytes = DEFAULT_CHUNK_BYTES,
-    concurrency = DEFAULT_CHUNK_CONCURRENCY,
+    concurrency,
     timeoutMs = 60_000,
-    retriesPerChunk = 2,
+    retriesPerChunk = 3,
     validateUrl,
+    logLabel,
   } = options;
 
   if (validateUrl && !validateUrl(url)) {
     throw new Error('La URL no pertenece a un CDN permitido.');
   }
 
-  // Clamp chunk size to 5-10 MB range when caller uses defaults/custom values
-  const safeChunkBytes = Math.max(2 * 1024 * 1024, Math.min(12 * 1024 * 1024, chunkBytes));
-  const safeConcurrency = Math.max(1, Math.min(5, concurrency));
+  const safeChunkBytes = Math.max(4 * 1024 * 1024, Math.min(10 * 1024 * 1024, chunkBytes));
 
   const probe = await probeRemoteFile(url, headers, timeoutMs, validateUrl);
   if (probe.totalBytes && probe.totalBytes > maxBytes) {
-    throw new Error(
-      `El archivo pesa ${formatMb(probe.totalBytes)} MB y supera el límite permitido (${Math.round(maxBytes / 1024 / 1024)} MB).`
-    );
+    throw buildOversizeError(probe.totalBytes, maxBytes);
+  }
+
+  if (probe.totalBytes && probe.totalBytes > 20 * 1024 * 1024) {
+    const space = checkDiskSpaceForBytes(path.dirname(destPath), probe.totalBytes);
+    if (!space.ok) {
+      throw new Error(
+        `Espacio insuficiente en disco para descargar ${formatMb(probe.totalBytes)} MB` +
+          (space.freeBytes ? ` (${formatMb(space.freeBytes)} MB libres).` : '.')
+      );
+    }
   }
 
   const shouldUseChunks =
@@ -327,7 +397,7 @@ export async function downloadToFileChunked(
   if (!shouldUseChunks || probe.totalBytes === null) {
     return downloadSingleStreamToFile(probe.finalUrl, destPath, {
       ...options,
-      timeoutMs,
+      timeoutMs: computeAdaptiveTimeoutMs(probe.totalBytes, timeoutMs),
     });
   }
 
@@ -338,9 +408,23 @@ export async function downloadToFileChunked(
     ranges.push({ start, end });
   }
 
+  // Adaptive bounded concurrency: keep peak RAM ~24-32 MB even for 650+ MB files
+  const defaultWorkers = totalBytes >= 80 * 1024 * 1024 ? 4 : DEFAULT_CHUNK_CONCURRENCY;
+  const safeConcurrency = Math.max(1, Math.min(4, concurrency ?? defaultWorkers));
+  const chunkTimeoutMs = Math.max(35_000, Math.min(60_000, timeoutMs));
+
   let fh: fsp.FileHandle | null = null;
   let rangeFailed = false;
   let chunkError: unknown = null;
+  let completedBytes = 0;
+  let lastLoggedQuarter = 0;
+  const logProgress = Boolean(logLabel && totalBytes >= 64 * 1024 * 1024);
+
+  if (logProgress) {
+    console.log(
+      `[${logLabel}] iniciando descarga por bloques: ${formatMb(totalBytes)} MB (${ranges.length} x ${formatMb(safeChunkBytes)} MB, hilos=${Math.min(safeConcurrency, ranges.length)})`
+    );
+  }
 
   try {
     fh = await fsp.open(destPath, 'w');
@@ -359,12 +443,22 @@ export async function downloadToFileChunked(
             start,
             end,
             headers,
-            timeoutMs,
+            chunkTimeoutMs,
             retriesPerChunk,
             validateUrl
           );
           if (!fh || chunkError) return;
           await fh.write(buf, 0, buf.length, start);
+          completedBytes += buf.length;
+          if (logProgress) {
+            const quarter = Math.floor((completedBytes / totalBytes) * 4);
+            if (quarter > lastLoggedQuarter && quarter < 4) {
+              lastLoggedQuarter = quarter;
+              console.log(
+                `[${logLabel}] descarga ${quarter * 25}% (${formatMb(completedBytes)} / ${formatMb(totalBytes)} MB)`
+              );
+            }
+          }
         } catch (err: any) {
           if (typeof err?.message === 'string' && err.message.startsWith('RANGE_UNSUPPORTED:')) {
             rangeFailed = true;
@@ -382,7 +476,10 @@ export async function downloadToFileChunked(
     if (chunkError) {
       await fsp.rm(destPath, { force: true }).catch(() => {});
       if (rangeFailed) {
-        return downloadSingleStreamToFile(probe.finalUrl, destPath, options);
+        return downloadSingleStreamToFile(probe.finalUrl, destPath, {
+          ...options,
+          timeoutMs: computeAdaptiveTimeoutMs(totalBytes, timeoutMs),
+        });
       }
       throw chunkError;
     }
@@ -400,7 +497,10 @@ export async function downloadToFileChunked(
     }
     await fsp.rm(destPath, { force: true }).catch(() => {});
     if (rangeFailed) {
-      return downloadSingleStreamToFile(probe.finalUrl, destPath, options);
+      return downloadSingleStreamToFile(probe.finalUrl, destPath, {
+        ...options,
+        timeoutMs: computeAdaptiveTimeoutMs(totalBytes, timeoutMs),
+      });
     }
     throw err;
   }

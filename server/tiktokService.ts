@@ -3,6 +3,12 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  downloadToFileChunked,
+  MAX_DOC_MEDIA_BYTES,
+  MAX_DOC_MEDIA_MB,
+  sanitizeMp4Filename,
+} from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -69,6 +75,11 @@ export interface DownloadedTikTokVideo {
   kind: 'video';
   meta: TikTokMeta;
   buffer: Buffer;
+  filePath?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  asDocument?: boolean;
+  cleanup?: () => void;
   mimetype: 'video/mp4';
   seconds: number;
   width: number;
@@ -550,67 +561,23 @@ async function downloadMediaFile(
   cookieHeader: string,
   maxBytes: number
 ): Promise<void> {
-  if (!isAllowedMediaHost(url)) {
-    throw new Error('La URL de medios devuelta no pertenece a un CDN permitido de TikTok.');
-  }
-
-  const res = await fetch(url, {
-    redirect: 'follow',
+  const res = await downloadToFileChunked(url, outPath, {
+    maxBytes,
     headers: {
       'User-Agent': BROWSER_UA,
       Referer: 'https://www.tiktok.com/',
       Accept: '*/*',
       ...(cookieHeader ? { Cookie: cookieHeader } : {}),
     },
-    signal: AbortSignal.timeout(60_000),
+    timeoutMs: 90_000,
+    validateUrl: isAllowedMediaHost,
+    logLabel: 'TikTok',
   });
-
-  if (!res.ok || !res.body) {
-    throw new Error(`HTTP ${res.status} descargando archivo de TikTok`);
+  if (res.usedChunks) {
+    console.log(
+      `[TikTok] descarga por bloques OK chunks=${res.chunksCount} sizeMB=${(res.totalBytes / 1024 / 1024).toFixed(2)}`
+    );
   }
-  if (res.url && !isAllowedMediaHost(res.url)) {
-    throw new Error('Redirección fuera de dominios CDN permitidos.');
-  }
-
-  const contentLen = Number(res.headers.get('content-length') || 0);
-  if (contentLen > maxBytes) {
-    throw new Error(`El archivo supera el límite permitido para WhatsApp (${MAX_MEDIA_MB} MB).`);
-  }
-
-  const writer = fs.createWriteStream(outPath);
-  const reader = res.body.getReader();
-  let total = 0;
-
-  await new Promise<void>((resolve, reject) => {
-    writer.on('error', reject);
-    writer.on('finish', resolve);
-    (async () => {
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            writer.end();
-            break;
-          }
-          if (value) {
-            total += value.byteLength;
-            if (total > maxBytes) {
-              writer.destroy();
-              reader.cancel().catch(() => {});
-              reject(new Error(`El archivo supera el límite máximo (${MAX_MEDIA_MB} MB).`));
-              return;
-            }
-            if (!writer.write(Buffer.from(value))) {
-              await new Promise<void>((r) => writer.once('drain', r));
-            }
-          }
-        }
-      } catch (err) {
-        writer.destroy();
-        reject(err);
-      }
-    })();
-  });
 }
 
 async function runYtDlpTikTok(url: string, jobDir: string, mode: 'video' | 'audio'): Promise<string> {
@@ -623,7 +590,7 @@ async function runYtDlpTikTok(url: string, jobDir: string, mode: 'video' | 'audi
     '--no-warnings',
     '--restrict-filenames',
     '--max-filesize',
-    `${MAX_MEDIA_MB}M`,
+    `${mode === 'video' ? MAX_DOC_MEDIA_MB : MAX_MEDIA_MB}M`,
     '-o',
     outTpl,
   ];
@@ -637,7 +604,7 @@ async function runYtDlpTikTok(url: string, jobDir: string, mode: 'video' | 'audi
   }
   args.push('--', url);
 
-  await execFileAsync(bin, args, { timeout: 90_000, maxBuffer: 4 * 1024 * 1024 });
+  await execFileAsync(bin, args, { timeout: mode === 'video' ? 180_000 : 90_000, maxBuffer: 4 * 1024 * 1024 });
   const files = fs
     .readdirSync(jobDir)
     .filter((f) => f.startsWith('tt-source.') && !f.endsWith('.part') && !f.endsWith('.ytdl'));
@@ -944,6 +911,7 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
   ]);
 
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-ttv-'));
+  let keepJobDir = false;
   try {
     let sourcePath = '';
     let meta: TikTokMeta = {
@@ -966,7 +934,7 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
       }
       if (!resolved.videoUrl) throw new Error('Sin URL de video directa en TikTok.');
       sourcePath = path.join(jobDir, 'raw.mp4');
-      await downloadMediaFile(resolved.videoUrl, sourcePath, resolved.cookieHeader, MAX_MEDIA_BYTES);
+      await downloadMediaFile(resolved.videoUrl, sourcePath, resolved.cookieHeader, MAX_DOC_MEDIA_BYTES);
       engine = 'tiktok-direct';
     } catch (err: any) {
       lastError = err?.message || lastError;
@@ -984,7 +952,7 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
         }
         if (!resolved.videoUrl) throw new Error('tikwm no devolvió URL de video.');
         sourcePath = path.join(jobDir, 'raw.mp4');
-        await downloadMediaFile(resolved.videoUrl, sourcePath, '', MAX_MEDIA_BYTES);
+        await downloadMediaFile(resolved.videoUrl, sourcePath, '', MAX_DOC_MEDIA_BYTES);
         engine = 'tikwm';
       } catch (err: any) {
         lastError = err?.message || lastError;
@@ -1009,52 +977,64 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
       throw new Error(lastError);
     }
 
-    const finalMp4Path = path.join(jobDir, 'whatsapp-tt.mp4');
-    if (hasFfmpeg) {
-      const probe = hasFfprobe ? await probeMediaInfo(sourcePath) : null;
-      const isAlreadySafe =
-        probe && probe.videoCodec === 'h264' && (probe.audioCodec === 'aac' || probe.audioCodec === '');
-      if (isAlreadySafe) {
-        await execFileAsync(
-          'ffmpeg',
-          ['-y', '-i', sourcePath, '-c', 'copy', '-movflags', '+faststart', finalMp4Path],
-          { timeout: 45_000 }
-        );
-      } else {
-        await execFileAsync(
-          'ffmpeg',
-          [
-            '-y',
-            '-i',
-            sourcePath,
-            '-vf',
-            'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-            '-c:v',
-            'libx264',
-            '-preset',
-            'veryfast',
-            '-crf',
-            '26',
-            '-pix_fmt',
-            'yuv420p',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '128k',
-            '-movflags',
-            '+faststart',
-            finalMp4Path,
-          ],
-          { timeout: 90_000 }
-        );
+    const rawStats = fs.statSync(sourcePath);
+    if (rawStats.size > MAX_DOC_MEDIA_BYTES) {
+      throw new Error(
+        `El video pesa ${(rawStats.size / 1024 / 1024).toFixed(1)} MB y supera el límite máximo (${MAX_DOC_MEDIA_MB} MB).`
+      );
+    }
+
+    // Large videos (> MAX_MEDIA_BYTES) skip heavy re-encoding and stream directly as MP4 documents
+    let finalMp4Path = sourcePath;
+    if (rawStats.size <= MAX_MEDIA_BYTES) {
+      const remuxedPath = path.join(jobDir, 'whatsapp-tt.mp4');
+      if (hasFfmpeg) {
+        const probe = hasFfprobe ? await probeMediaInfo(sourcePath) : null;
+        const isAlreadySafe =
+          probe && probe.videoCodec === 'h264' && (probe.audioCodec === 'aac' || probe.audioCodec === '');
+        if (isAlreadySafe) {
+          await execFileAsync(
+            'ffmpeg',
+            ['-y', '-i', sourcePath, '-c', 'copy', '-movflags', '+faststart', remuxedPath],
+            { timeout: 45_000 }
+          );
+        } else {
+          await execFileAsync(
+            'ffmpeg',
+            [
+              '-y',
+              '-i',
+              sourcePath,
+              '-vf',
+              'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+              '-c:v',
+              'libx264',
+              '-preset',
+              'veryfast',
+              '-crf',
+              '26',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '128k',
+              '-movflags',
+              '+faststart',
+              remuxedPath,
+            ],
+            { timeout: 90_000 }
+          );
+        }
+        finalMp4Path = remuxedPath;
       }
-    } else {
-      fs.copyFileSync(sourcePath, finalMp4Path);
     }
 
     const stats = fs.statSync(finalMp4Path);
-    if (stats.size > MAX_MEDIA_BYTES) {
-      throw new Error(`El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite (${MAX_MEDIA_MB} MB).`);
+    if (stats.size > MAX_DOC_MEDIA_BYTES) {
+      throw new Error(
+        `El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite máximo (${MAX_DOC_MEDIA_MB} MB).`
+      );
     }
 
     const finalProbe = hasFfprobe ? await probeMediaInfo(finalMp4Path) : null;
@@ -1062,7 +1042,24 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
       ? await extractVideoFrameJpeg(finalMp4Path, path.join(jobDir, 'thumb.jpg'))
       : undefined;
 
-    console.log(`[TikTok] video OK engine=${engine} sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}`);
+    const asDocument = stats.size > MAX_MEDIA_BYTES;
+    let buffer: Buffer = Buffer.alloc(0);
+    let filePath: string | undefined;
+    let fileName: string | undefined;
+    let cleanup: (() => void) | undefined;
+    if (asDocument) {
+      keepJobDir = true;
+      filePath = finalMp4Path;
+      fileName = sanitizeMp4Filename(meta.title, 'tiktok-video');
+      cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+    } else {
+      buffer = fs.readFileSync(finalMp4Path);
+    }
+
+    console.log(
+      `[TikTok] video OK engine=${engine} sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}` +
+        (asDocument ? ' asDocument=true' : '')
+    );
 
     return {
       kind: 'video',
@@ -1070,7 +1067,12 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
         ...meta,
         durationSeconds: finalProbe?.durationSeconds || meta.durationSeconds || 1,
       },
-      buffer: fs.readFileSync(finalMp4Path),
+      buffer,
+      filePath,
+      fileName,
+      sizeBytes: stats.size,
+      asDocument,
+      cleanup,
       mimetype: 'video/mp4',
       seconds: finalProbe?.durationSeconds || meta.durationSeconds || 1,
       width: finalProbe?.width || meta.width || 576,
@@ -1079,7 +1081,9 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
       engine,
     };
   } finally {
-    fs.rmSync(jobDir, { recursive: true, force: true });
+    if (!keepJobDir) {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    }
   }
 }
 

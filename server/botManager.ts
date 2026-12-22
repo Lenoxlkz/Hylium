@@ -5,6 +5,7 @@ import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import { sqliteStore, BotCommandRecord, BotLogRecord } from './db.js';
 import { useSQLiteAuthState } from './sqliteAuthState.js';
+import { MAX_INLINE_MEDIA_MB } from './chunkedDownload.js';
 import {
   searchYouTube,
   resolveYouTubeTarget,
@@ -1254,43 +1255,64 @@ class BotManager {
       if (actionKey === 'ytv') {
         await sock.sendPresenceUpdate('composing', remoteJid).catch(() => {});
         const media = await downloadYouTubeVideo(query);
-        const sizeMb = (media.buffer.length / (1024 * 1024)).toFixed(2);
-        const caption =
-          `🎬 *${media.meta.title}*\n` +
-          `│ Canal: ${media.meta.author}\n` +
-          `│ Duración: \`${media.meta.timestamp}\` · Peso: \`${sizeMb} MB\``;
+        try {
+          const byteSize = media.sizeBytes ?? media.buffer.length;
+          const sizeMb = (byteSize / (1024 * 1024)).toFixed(2);
+          const caption = media.asDocument
+            ? `📦 *${media.meta.title}*\n` +
+              `│ Canal: ${media.meta.author}\n` +
+              `│ Duración: \`${media.meta.timestamp}\` · Peso: \`${sizeMb} MB\`\n` +
+              `↳ _Enviado como MP4 descargable (supera ${MAX_INLINE_MEDIA_MB} MB para reproducción directa; ábrelo en tu reproductor)._`
+            : `🎬 *${media.meta.title}*\n` +
+              `│ Canal: ${media.meta.author}\n` +
+              `│ Duración: \`${media.meta.timestamp}\` · Peso: \`${sizeMb} MB\``;
 
-        const videoPayload = {
-          video: media.buffer,
-          mimetype: 'video/mp4',
-          caption,
-          gifPlayback: false,
-          width: media.width,
-          height: media.height,
-          seconds: media.seconds,
-          ...(media.jpegThumbnail
-            ? { jpegThumbnail: media.jpegThumbnail.toString('base64') }
-            : {}),
-        } as unknown as Baileys.AnyMessageContent;
+          const videoPayload = (
+            media.asDocument && media.filePath
+              ? {
+                  document: { url: media.filePath },
+                  mimetype: 'video/mp4',
+                  fileName: media.fileName || 'video.mp4',
+                  caption,
+                  ...(media.jpegThumbnail
+                    ? { jpegThumbnail: media.jpegThumbnail.toString('base64') }
+                    : {}),
+                }
+              : {
+                  video: media.buffer,
+                  mimetype: 'video/mp4',
+                  caption,
+                  gifPlayback: false,
+                  width: media.width,
+                  height: media.height,
+                  seconds: media.seconds,
+                  ...(media.jpegThumbnail
+                    ? { jpegThumbnail: media.jpegThumbnail.toString('base64') }
+                    : {}),
+                }
+          ) as unknown as Baileys.AnyMessageContent;
 
-        const sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
-        this.trackSentMessage(sent);
+          const sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
+          this.trackSentMessage(sent);
 
-        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
-        this.lastLatencyMs = elapsedMs;
-        sqliteStore.incrementCommandUsage(matched.cmd.id);
-        sqliteStore.addLog({
-          level: 'command',
-          source: 'whatsapp',
-          command: `${prefix}${matched.invokedTrigger}`,
-          sender: `${senderName} (+${senderRaw})`,
-          summary: `Video nativo enviado: "${media.meta.title}" (${sizeMb} MB, ${media.engine})`,
-          latencyMs: elapsedMs,
-        });
-        await sock
-          .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
-          .catch(() => {});
-        return;
+          const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+          this.lastLatencyMs = elapsedMs;
+          sqliteStore.incrementCommandUsage(matched.cmd.id);
+          sqliteStore.addLog({
+            level: 'command',
+            source: 'whatsapp',
+            command: `${prefix}${matched.invokedTrigger}`,
+            sender: `${senderName} (+${senderRaw})`,
+            summary: `${media.asDocument ? 'MP4 documento' : 'Video nativo'} enviado: "${media.meta.title}" (${sizeMb} MB, ${media.engine})`,
+            latencyMs: elapsedMs,
+          });
+          await sock
+            .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+            .catch(() => {});
+          return;
+        } finally {
+          media.cleanup?.();
+        }
       }
 
       // Voice note audio: 'yta' or 'play'
@@ -1460,6 +1482,11 @@ class BotManager {
         mediaType: 'image' | 'video';
         isGif?: boolean;
         buffer: Buffer;
+        filePath?: string;
+        fileName?: string;
+        sizeBytes?: number;
+        asDocument?: boolean;
+        cleanup?: () => void;
         mimetype: string;
         width?: number;
         height?: number;
@@ -1468,177 +1495,202 @@ class BotManager {
       }>;
     }
   ): Promise<'carousel' | 'media'> {
-    const total = opts.items.length;
-    const liveCount = opts.items.filter((item) => item.mediaType === 'video').length;
-    const staticCount = total - liveCount;
-    const cleanTitle = opts.title.replace(/\s+/g, ' ').trim().slice(0, 120);
-    const buttonLabel = `Ver en ${opts.platform}`;
-    const tag = `[${opts.platform}]`;
-
-    const summaryNoun =
-      liveCount === total
-        ? `${total} videos${opts.platform === 'TikTok' ? ' animados' : ''}`
-        : liveCount > 0
-        ? `${liveCount} videos${opts.platform === 'TikTok' ? ' animados' : ''} y ${staticCount} fotos`
-        : `${total} fotos`;
-
-    const sendSingleSlide = async (
-      item: (typeof opts.items)[number],
-      caption: string,
-      quoteMsg: any | undefined
-    ) => {
-      const payload =
-        item.mediaType === 'video'
-          ? {
-              video: item.buffer,
-              mimetype: 'video/mp4',
-              caption,
-              gifPlayback: Boolean(item.isGif),
-              ...(item.width ? { width: item.width } : {}),
-              ...(item.height ? { height: item.height } : {}),
-              ...(item.seconds ? { seconds: item.seconds } : {}),
-              ...(item.jpegThumbnail
-                ? { jpegThumbnail: item.jpegThumbnail.toString('base64') }
-                : {}),
-            }
-          : {
-              image: item.buffer,
-              mimetype: item.mimetype,
-              caption,
-            };
-      const sent = await sock.sendMessage(
-        remoteJid,
-        payload as unknown as Baileys.AnyMessageContent,
-        quoteMsg ? { quoted: quoteMsg } : undefined
-      );
-      this.trackSentMessage(sent);
-    };
-
-    // Single slide -> send directly as native WhatsApp video/GIF or image
-    if (total === 1) {
-      const item = opts.items[0];
-      const typeIcon = item.mediaType === 'video' ? '🎬' : '🖼️';
-      const sizeMb = (item.buffer.length / (1024 * 1024)).toFixed(2);
-      const specs: string[] = [];
-      if (item.width && item.height) specs.push(`\`${item.width}×${item.height}\``);
-      if (item.seconds) specs.push(`\`${item.seconds}s\``);
-      specs.push(`\`${sizeMb} MB\``);
-      await sendSingleSlide(
-        item,
-        `${typeIcon} *${cleanTitle}*\n` +
-          `│ Autor: ${opts.author} · _${opts.platform}_\n` +
-          `│ Info: ${specs.join(' · ')}`,
-        msg
-      );
-      return 'media';
-    }
-
-    const MAX_CARDS_PER_CAROUSEL = 10; // WhatsApp hard limit per carouselMessage
-    const chunks: Array<typeof opts.items> = [];
-    for (let i = 0; i < opts.items.length; i += MAX_CARDS_PER_CAROUSEL) {
-      chunks.push(opts.items.slice(i, i + MAX_CARDS_PER_CAROUSEL));
-    }
-
-    const totalParts = chunks.length;
-    const hscrollCardType =
-      baileysNS.proto?.Message?.InteractiveMessage?.CarouselMessage?.CarouselCardType
-        ?.HSCROLL_CARDS ?? 1;
-    let sentSlideCount = 0;
-
     try {
-      for (let partIdx = 0; partIdx < totalParts; partIdx++) {
-        const chunk = chunks[partIdx];
-        // A single-card trailing batch is sent cleanly as a regular video/image (carousels require >=2 cards)
-        if (chunk.length === 1) {
-          const single = chunk[0];
-          const icon = single.mediaType === 'video' ? '🎬' : '🖼️';
-          const label = single.mediaType === 'video' ? 'Video' : 'Foto';
-          await sendSingleSlide(
-            single,
-            `${icon} *${cleanTitle}*\n` +
-              `│ ${opts.author} · _${opts.platform}_\n` +
-              `↳ ${label} \`${single.index}/${total}\``,
-            msg
-          );
-          sentSlideCount += 1;
-          console.log(
-            `${tag} carousel trailing ${single.mediaType} OK part=${partIdx + 1}/${totalParts} slide=${single.index}/${total}`
-          );
-          continue;
-        }
+      const total = opts.items.length;
+      const liveCount = opts.items.filter((item) => item.mediaType === 'video').length;
+      const staticCount = total - liveCount;
+      const cleanTitle = opts.title.replace(/\s+/g, ' ').trim().slice(0, 120);
+      const buttonLabel = `Ver en ${opts.platform}`;
+      const tag = `[${opts.platform}]`;
 
-        const partLabel =
-          totalParts > 1 ? ` (parte ${partIdx + 1}/${totalParts})` : '';
-        const chunkLiveCount = chunk.filter((x) => x.mediaType === 'video').length;
+      const summaryNoun =
+        liveCount === total
+          ? `${total} videos${opts.platform === 'TikTok' ? ' animados' : ''}`
+          : liveCount > 0
+          ? `${liveCount} videos${opts.platform === 'TikTok' ? ' animados' : ''} y ${staticCount} fotos`
+          : `${total} fotos`;
 
-        // Native Baileys 7.2.0 interactive.carousel API ensures sendMessage attaches
-        // the mandatory <biz><interactive type="native_flow"> stanza node automatically.
-        const carouselPayload = {
-          interactive: {
-            body:
-              `📦 *${cleanTitle}*\n` +
-              `│ ${opts.author} · _${opts.platform}_\n` +
-              `│ Contenido: ${summaryNoun}${partLabel}`,
-            footer: `▸ Desliza para ver más · ${opts.platform}`,
-            carousel: {
-              cardType: hscrollCardType,
-              messageVersion: 1,
-              cards: chunk.map((item) => ({
-                header:
-                  item.mediaType === 'video'
-                    ? {
-                        title: `🎬 ${item.isGif ? 'GIF' : 'Video'} ${item.index}/${total}`,
-                        video: item.buffer,
-                      }
-                    : {
-                        title: `🖼️ Foto ${item.index}/${total}`,
-                        image: item.buffer,
-                      },
-                body: cleanTitle || opts.author,
-                buttons: [
-                  {
-                    type: 'cta_url' as const,
-                    text: buttonLabel,
-                    url: opts.postUrl,
-                    merchantUrl: opts.postUrl,
-                  },
-                ],
-              })),
-            },
-          },
-        } as unknown as Baileys.AnyMessageContent;
-
-        const sent = await sock.sendMessage(remoteJid, carouselPayload, { quoted: msg });
-        this.trackSentMessage(sent);
-        sentSlideCount += chunk.length;
-        console.log(
-          `${tag} carousel OK part=${partIdx + 1}/${totalParts} cards=${chunk.length} videos=${chunkLiveCount} photos=${chunk.length - chunkLiveCount}`
+      const sendSingleSlide = async (
+        item: (typeof opts.items)[number],
+        caption: string,
+        quoteMsg: any | undefined
+      ) => {
+        const payload =
+          item.mediaType === 'video' && item.asDocument && item.filePath
+            ? {
+                document: { url: item.filePath },
+                mimetype: 'video/mp4',
+                fileName: item.fileName || `${opts.platform.toLowerCase()}-${item.index}.mp4`,
+                caption,
+                ...(item.jpegThumbnail
+                  ? { jpegThumbnail: item.jpegThumbnail.toString('base64') }
+                  : {}),
+              }
+            : item.mediaType === 'video'
+            ? {
+                video: item.buffer,
+                mimetype: 'video/mp4',
+                caption,
+                gifPlayback: Boolean(item.isGif),
+                ...(item.width ? { width: item.width } : {}),
+                ...(item.height ? { height: item.height } : {}),
+                ...(item.seconds ? { seconds: item.seconds } : {}),
+                ...(item.jpegThumbnail
+                  ? { jpegThumbnail: item.jpegThumbnail.toString('base64') }
+                  : {}),
+              }
+            : {
+                image: item.buffer,
+                mimetype: item.mimetype,
+                caption,
+              };
+        const sent = await sock.sendMessage(
+          remoteJid,
+          payload as unknown as Baileys.AnyMessageContent,
+          quoteMsg ? { quoted: quoteMsg } : undefined
         );
-      }
-      return 'carousel';
-    } catch (carouselErr: any) {
-      console.warn(
-        `${tag} carousel fallo -> fallback archivos:`,
-        carouselErr?.message || carouselErr
-      );
-    }
+        this.trackSentMessage(sent);
+      };
 
-    // Fallback: send remaining slides sequentially as standard WhatsApp videos/images without duplicates
-    const remaining = opts.items.slice(sentSlideCount);
-    for (let i = 0; i < remaining.length; i++) {
-      const item = remaining[i];
-      const icon = item.mediaType === 'video' ? '🎬' : '🖼️';
-      const label = item.mediaType === 'video' ? (item.isGif ? 'GIF' : 'Video') : 'Foto';
-      const caption =
-        sentSlideCount === 0 && i === 0
-          ? `${icon} *${cleanTitle}*\n` +
-            `│ ${opts.author} · _${opts.platform}_\n` +
-            `↳ ${label} \`${item.index}/${total}\``
-          : `${icon} ${label} \`${item.index}/${total}\``;
-      await sendSingleSlide(item, caption, sentSlideCount === 0 && i === 0 ? msg : undefined);
+      // Single slide -> send directly as native WhatsApp video/GIF, MP4 document (if > 55 MB), or image
+      if (total === 1) {
+        const item = opts.items[0];
+        const byteSize = item.sizeBytes ?? item.buffer.length;
+        const sizeMb = (byteSize / (1024 * 1024)).toFixed(2);
+        const specs: string[] = [];
+        if (item.width && item.height) specs.push(`\`${item.width}×${item.height}\``);
+        if (item.seconds) specs.push(`\`${item.seconds}s\``);
+        specs.push(`\`${sizeMb} MB\``);
+
+        const isDoc = item.mediaType === 'video' && Boolean(item.asDocument && item.filePath);
+        const typeIcon = isDoc ? '📦' : item.mediaType === 'video' ? '🎬' : '🖼️';
+        const caption =
+          `${typeIcon} *${cleanTitle}*\n` +
+          `│ Autor: ${opts.author} · _${opts.platform}_\n` +
+          `│ Info: ${specs.join(' · ')}` +
+          (isDoc
+            ? `\n↳ _Enviado como MP4 descargable (supera ${MAX_INLINE_MEDIA_MB} MB para reproducción directa; ábrelo en tu reproductor)._`
+            : '');
+
+        await sendSingleSlide(item, caption, msg);
+        return 'media';
+      }
+
+      const hasAnyDoc = opts.items.some((item) => item.asDocument && item.filePath);
+      const MAX_CARDS_PER_CAROUSEL = 10; // WhatsApp hard limit per carouselMessage
+      const chunks: Array<typeof opts.items> = [];
+      for (let i = 0; i < opts.items.length; i += MAX_CARDS_PER_CAROUSEL) {
+        chunks.push(opts.items.slice(i, i + MAX_CARDS_PER_CAROUSEL));
+      }
+
+      const totalParts = chunks.length;
+      const hscrollCardType =
+        baileysNS.proto?.Message?.InteractiveMessage?.CarouselMessage?.CarouselCardType
+          ?.HSCROLL_CARDS ?? 1;
+      let sentSlideCount = 0;
+
+      if (!hasAnyDoc) {
+        try {
+          for (let partIdx = 0; partIdx < totalParts; partIdx++) {
+            const chunk = chunks[partIdx];
+            // A single-card trailing batch is sent cleanly as a regular video/image (carousels require >=2 cards)
+            if (chunk.length === 1) {
+              const single = chunk[0];
+              const icon = single.mediaType === 'video' ? '🎬' : '🖼️';
+              const label = single.mediaType === 'video' ? 'Video' : 'Foto';
+              await sendSingleSlide(
+                single,
+                `${icon} *${cleanTitle}*\n` +
+                  `│ ${opts.author} · _${opts.platform}_\n` +
+                  `↳ ${label} \`${single.index}/${total}\``,
+                msg
+              );
+              sentSlideCount += 1;
+              console.log(
+                `${tag} carousel trailing ${single.mediaType} OK part=${partIdx + 1}/${totalParts} slide=${single.index}/${total}`
+              );
+              continue;
+            }
+
+            const partLabel =
+              totalParts > 1 ? ` (parte ${partIdx + 1}/${totalParts})` : '';
+            const chunkLiveCount = chunk.filter((x) => x.mediaType === 'video').length;
+
+            // Native Baileys 7.2.0 interactive.carousel API ensures sendMessage attaches
+            // the mandatory <biz><interactive type="native_flow"> stanza node automatically.
+            const carouselPayload = {
+              interactive: {
+                body:
+                  `📦 *${cleanTitle}*\n` +
+                  `│ ${opts.author} · _${opts.platform}_\n` +
+                  `│ Contenido: ${summaryNoun}${partLabel}`,
+                footer: `▸ Desliza para ver más · ${opts.platform}`,
+                carousel: {
+                  cardType: hscrollCardType,
+                  messageVersion: 1,
+                  cards: chunk.map((item) => ({
+                    header:
+                      item.mediaType === 'video'
+                        ? {
+                            title: `🎬 ${item.isGif ? 'GIF' : 'Video'} ${item.index}/${total}`,
+                            video: item.buffer,
+                          }
+                        : {
+                            title: `🖼️ Foto ${item.index}/${total}`,
+                            image: item.buffer,
+                          },
+                    body: cleanTitle || opts.author,
+                    buttons: [
+                      {
+                        type: 'cta_url' as const,
+                        text: buttonLabel,
+                        url: opts.postUrl,
+                        merchantUrl: opts.postUrl,
+                      },
+                    ],
+                  })),
+                },
+              },
+            } as unknown as Baileys.AnyMessageContent;
+
+            const sent = await sock.sendMessage(remoteJid, carouselPayload, { quoted: msg });
+            this.trackSentMessage(sent);
+            sentSlideCount += chunk.length;
+            console.log(
+              `${tag} carousel OK part=${partIdx + 1}/${totalParts} cards=${chunk.length} videos=${chunkLiveCount} photos=${chunk.length - chunkLiveCount}`
+            );
+          }
+          return 'carousel';
+        } catch (carouselErr: any) {
+          console.warn(
+            `${tag} carousel fallo -> fallback archivos:`,
+            carouselErr?.message || carouselErr
+          );
+        }
+      }
+
+      // Fallback (or oversized document item): send remaining slides sequentially without duplicates
+      const remaining = opts.items.slice(sentSlideCount);
+      for (let i = 0; i < remaining.length; i++) {
+        const item = remaining[i];
+        const isDoc = item.mediaType === 'video' && Boolean(item.asDocument && item.filePath);
+        const icon = isDoc ? '📦' : item.mediaType === 'video' ? '🎬' : '🖼️';
+        const label = item.mediaType === 'video' ? (item.isGif ? 'GIF' : isDoc ? 'MP4 archivo' : 'Video') : 'Foto';
+        const caption =
+          sentSlideCount === 0 && i === 0
+            ? `${icon} *${cleanTitle}*\n` +
+              `│ ${opts.author} · _${opts.platform}_\n` +
+              `↳ ${label} \`${item.index}/${total}\``
+            : `${icon} ${label} \`${item.index}/${total}\``;
+        await sendSingleSlide(item, caption, sentSlideCount === 0 && i === 0 ? msg : undefined);
+      }
+      console.log(`${tag} fallback archivos OK count=${remaining.length}`);
+      return 'media';
+    } finally {
+      for (const item of opts.items) {
+        item.cleanup?.();
+      }
     }
-    console.log(`${tag} fallback archivos OK count=${remaining.length}`);
-    return 'media';
   }
 
   private async sendTikTokCarouselCards(
@@ -2684,43 +2736,64 @@ class BotManager {
           return;
         }
 
-        const sizeMb = (media.buffer.length / (1024 * 1024)).toFixed(2);
-        const caption =
-          `🎬 *${media.meta.title}*\n` +
-          `│ Autor: ${media.meta.author} · _TikTok_\n` +
-          `│ Info: \`${sizeMb} MB\``;
+        try {
+          const byteSize = media.sizeBytes ?? media.buffer.length;
+          const sizeMb = (byteSize / (1024 * 1024)).toFixed(2);
+          const caption = media.asDocument
+            ? `📦 *${media.meta.title}*\n` +
+              `│ Autor: ${media.meta.author} · _TikTok_\n` +
+              `│ Info: \`${sizeMb} MB\`\n` +
+              `↳ _Enviado como MP4 descargable (supera ${MAX_INLINE_MEDIA_MB} MB para reproducción directa; ábrelo en tu reproductor)._`
+            : `🎬 *${media.meta.title}*\n` +
+              `│ Autor: ${media.meta.author} · _TikTok_\n` +
+              `│ Info: \`${sizeMb} MB\``;
 
-        const videoPayload = {
-          video: media.buffer,
-          mimetype: 'video/mp4',
-          caption,
-          gifPlayback: false,
-          width: media.width,
-          height: media.height,
-          seconds: media.seconds,
-          ...(media.jpegThumbnail
-            ? { jpegThumbnail: media.jpegThumbnail.toString('base64') }
-            : {}),
-        } as unknown as Baileys.AnyMessageContent;
+          const videoPayload = (
+            media.asDocument && media.filePath
+              ? {
+                  document: { url: media.filePath },
+                  mimetype: 'video/mp4',
+                  fileName: media.fileName || 'tiktok-video.mp4',
+                  caption,
+                  ...(media.jpegThumbnail
+                    ? { jpegThumbnail: media.jpegThumbnail.toString('base64') }
+                    : {}),
+                }
+              : {
+                  video: media.buffer,
+                  mimetype: 'video/mp4',
+                  caption,
+                  gifPlayback: false,
+                  width: media.width,
+                  height: media.height,
+                  seconds: media.seconds,
+                  ...(media.jpegThumbnail
+                    ? { jpegThumbnail: media.jpegThumbnail.toString('base64') }
+                    : {}),
+                }
+          ) as unknown as Baileys.AnyMessageContent;
 
-        const sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
-        this.trackSentMessage(sent);
+          const sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
+          this.trackSentMessage(sent);
 
-        const elapsedMs = Math.max(1, Math.round(performance.now() - start));
-        this.lastLatencyMs = elapsedMs;
-        sqliteStore.incrementCommandUsage(matched.cmd.id);
-        sqliteStore.addLog({
-          level: 'command',
-          source: 'whatsapp',
-          command: `${prefix}${matched.invokedTrigger}`,
-          sender: `${senderName} (+${senderRaw})`,
-          summary: `TikTok video nativo enviado: "${media.meta.title}" (${sizeMb} MB, ${media.engine})`,
-          latencyMs: elapsedMs,
-        });
-        await sock
-          .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
-          .catch(() => {});
-        return;
+          const elapsedMs = Math.max(1, Math.round(performance.now() - start));
+          this.lastLatencyMs = elapsedMs;
+          sqliteStore.incrementCommandUsage(matched.cmd.id);
+          sqliteStore.addLog({
+            level: 'command',
+            source: 'whatsapp',
+            command: `${prefix}${matched.invokedTrigger}`,
+            sender: `${senderName} (+${senderRaw})`,
+            summary: `TikTok ${media.asDocument ? 'MP4 documento' : 'video nativo'} enviado: "${media.meta.title}" (${sizeMb} MB, ${media.engine})`,
+            latencyMs: elapsedMs,
+          });
+          await sock
+            .sendMessage(remoteJid, { react: { text: '✅', key: msg.key } })
+            .catch(() => {});
+          return;
+        } finally {
+          media.cleanup?.();
+        }
       }
 
       // Audio voice note: 'tta'

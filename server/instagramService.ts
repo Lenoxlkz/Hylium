@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
-import { downloadBufferChunked } from './chunkedDownload.js';
+import {
+  downloadBufferChunked,
+  downloadToFileChunked,
+  MAX_DOC_MEDIA_BYTES,
+  MAX_DOC_MEDIA_MB,
+  sanitizeMp4Filename,
+} from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -50,6 +56,11 @@ export interface DownloadedInstagramMediaItem {
   index: number;
   mediaType: 'image' | 'video';
   buffer: Buffer;
+  filePath?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  asDocument?: boolean;
+  cleanup?: () => void;
   mimetype: string;
   width: number;
   height: number;
@@ -795,7 +806,7 @@ async function runYtDlpInstagram(url: string, jobDir: string, mode: 'video' | 'a
     '--no-warnings',
     '--restrict-filenames',
     '--max-filesize',
-    `${MAX_MEDIA_MB}M`,
+    `${mode === 'video' ? MAX_DOC_MEDIA_MB : MAX_MEDIA_MB}M`,
     '-o',
     outTpl,
   ];
@@ -809,7 +820,7 @@ async function runYtDlpInstagram(url: string, jobDir: string, mode: 'video' | 'a
   }
   args.push('--', url);
 
-  await execFileAsync(bin, args, { timeout: 90_000, maxBuffer: 4 * 1024 * 1024 });
+  await execFileAsync(bin, args, { timeout: mode === 'video' ? 180_000 : 90_000, maxBuffer: 4 * 1024 * 1024 });
   const files = fs
     .readdirSync(jobDir)
     .filter((f) => f.startsWith('ig-source.') && !f.endsWith('.part') && !f.endsWith('.ytdl'));
@@ -839,9 +850,10 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
 
   if (resolved) {
     const isSingle = resolved.items.length === 1;
-    const maxItemBytes = isSingle ? MAX_MEDIA_BYTES : MAX_CAROUSEL_ITEM_BYTES;
+    const maxItemBytes = isSingle ? MAX_DOC_MEDIA_BYTES : MAX_CAROUSEL_ITEM_BYTES;
     const specs = resolved.items.slice(0, 20);
     const results: Array<DownloadedInstagramMediaItem | null> = new Array(specs.length).fill(null);
+    let lastItemError = '';
 
     // Pre-download shared background music once when authenticated API provides it
     // and at least one video clip in the post lacks embedded audio.
@@ -868,6 +880,123 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
         if (idx >= specs.length) break;
         const spec = specs[idx];
         try {
+          if (isSingle && spec.type === 'video') {
+            const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-igv-'));
+            let keepJobDir = false;
+            try {
+              const tmpMp4 = path.join(jobDir, 'v.mp4');
+              const dl = await downloadToFileChunked(spec.url, tmpMp4, {
+                maxBytes: maxItemBytes,
+                headers: {
+                  'User-Agent': EMBED_BOT_UA,
+                  Accept: 'video/mp4,video/*;q=0.9,*/*;q=0.8',
+                },
+                timeoutMs: 90_000,
+                validateUrl: isAllowedIgMediaHost,
+                logLabel: 'Instagram',
+              });
+              let activePath = tmpMp4;
+              let activeSize = dl.totalBytes || fs.statSync(tmpMp4).size;
+              let width = spec.width;
+              let height = spec.height;
+              let seconds = spec.durationSeconds;
+              let jpegThumbnail: Buffer | undefined;
+
+              if (hasFfmpeg) {
+                const probe = hasFfprobe ? await probeMediaInfo(activePath) : null;
+                if (probe?.width) width = probe.width;
+                if (probe?.height) height = probe.height;
+                if (probe?.durationSeconds) seconds = probe.durationSeconds;
+
+                if (sharedMusicBuffer && activeSize <= MAX_MEDIA_BYTES && (!probe || !probe.hasAudio)) {
+                  const tmpAud = path.join(jobDir, 'a.m4a');
+                  const outMp4 = path.join(jobDir, 'mux.mp4');
+                  fs.writeFileSync(tmpAud, sharedMusicBuffer);
+                  try {
+                    await execFileAsync(
+                      'ffmpeg',
+                      [
+                        '-y',
+                        '-i',
+                        tmpMp4,
+                        '-stream_loop',
+                        '-1',
+                        '-i',
+                        tmpAud,
+                        '-map',
+                        '0:v:0',
+                        '-map',
+                        '1:a:0',
+                        '-c:v',
+                        'copy',
+                        '-c:a',
+                        'aac',
+                        '-b:a',
+                        '128k',
+                        '-shortest',
+                        '-movflags',
+                        '+faststart',
+                        outMp4,
+                      ],
+                      { timeout: 25_000 }
+                    );
+                    if (fs.existsSync(outMp4)) {
+                      const muxStats = fs.statSync(outMp4);
+                      if (muxStats.size > 0 && muxStats.size <= maxItemBytes) {
+                        activePath = outMp4;
+                        activeSize = muxStats.size;
+                      }
+                    }
+                  } catch (muxErr: any) {
+                    console.warn(`[Instagram] mux audio item #${idx + 1} fallo:`, muxErr?.message || muxErr);
+                  }
+                } else if (probe && !probe.hasAudio) {
+                  silentVideosCount++;
+                }
+
+                jpegThumbnail = await extractVideoFrameJpeg(activePath, path.join(jobDir, 't.jpg'));
+              } else if (spec.hasAudio === false) {
+                silentVideosCount++;
+              }
+
+              if (activeSize > MAX_MEDIA_BYTES) {
+                keepJobDir = true;
+                results[idx] = {
+                  index: idx + 1,
+                  mediaType: 'video',
+                  buffer: Buffer.alloc(0),
+                  filePath: activePath,
+                  fileName: sanitizeMp4Filename(resolved!.meta.title, `instagram-${resolved!.meta.shortcode}`),
+                  sizeBytes: activeSize,
+                  asDocument: true,
+                  cleanup: () => fs.rmSync(jobDir, { recursive: true, force: true }),
+                  mimetype: 'video/mp4',
+                  width,
+                  height,
+                  seconds,
+                  jpegThumbnail,
+                };
+              } else {
+                results[idx] = {
+                  index: idx + 1,
+                  mediaType: 'video',
+                  buffer: fs.readFileSync(activePath),
+                  sizeBytes: activeSize,
+                  mimetype: 'video/mp4',
+                  width,
+                  height,
+                  seconds,
+                  jpegThumbnail,
+                };
+              }
+              continue;
+            } finally {
+              if (!keepJobDir) {
+                fs.rmSync(jobDir, { recursive: true, force: true });
+              }
+            }
+          }
+
           const downloaded = await downloadIgBuffer(spec.url, spec.type, maxItemBytes);
           let videoBuffer = downloaded.buffer;
           let jpegThumbnail: Buffer | undefined;
@@ -875,7 +1004,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
           let height = spec.height;
           let seconds = spec.durationSeconds;
 
-          if (spec.type === 'video' && hasFfmpeg && (isSingle || (sharedMusicBuffer && spec.hasAudio === false))) {
+          if (spec.type === 'video' && hasFfmpeg && sharedMusicBuffer && spec.hasAudio === false) {
             const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-igv-'));
             try {
               const tmpMp4 = path.join(jobDir, 'v.mp4');
@@ -885,7 +1014,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
               if (probe?.height) height = probe.height;
               if (probe?.durationSeconds) seconds = probe.durationSeconds;
 
-              if (sharedMusicBuffer && (!probe || !probe.hasAudio)) {
+              if (!probe || !probe.hasAudio) {
                 const tmpAud = path.join(jobDir, 'a.m4a');
                 const outMp4 = path.join(jobDir, 'mux.mp4');
                 fs.writeFileSync(tmpAud, sharedMusicBuffer);
@@ -926,12 +1055,8 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
                 } catch (muxErr: any) {
                   console.warn(`[Instagram] mux audio item #${idx + 1} fallo:`, muxErr?.message || muxErr);
                 }
-              } else if (probe && !probe.hasAudio) {
+              } else {
                 silentVideosCount++;
-              }
-
-              if (isSingle) {
-                jpegThumbnail = await extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg'));
               }
             } finally {
               fs.rmSync(jobDir, { recursive: true, force: true });
@@ -944,6 +1069,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
             index: idx + 1,
             mediaType: spec.type,
             buffer: videoBuffer,
+            sizeBytes: videoBuffer.length,
             mimetype: downloaded.mimetype,
             width,
             height,
@@ -951,7 +1077,8 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
             jpegThumbnail,
           };
         } catch (err: any) {
-          console.warn(`[Instagram] item #${idx + 1} (${spec.type}) fallo:`, err?.message || err);
+          lastItemError = err?.message || String(err);
+          console.warn(`[Instagram] item #${idx + 1} (${spec.type}) fallo:`, lastItemError);
         }
       }
     });
@@ -959,18 +1086,20 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
     await Promise.all(workers);
     const items = results.filter((x): x is DownloadedInstagramMediaItem => Boolean(x));
     if (items.length === 0) {
-      throw new Error('No se pudo descargar ningún archivo multimedia de Instagram.');
+      throw new Error(lastItemError || 'No se pudo descargar ningún archivo multimedia de Instagram.');
     }
 
     const videosCount = items.filter((x) => x.mediaType === 'video').length;
     const photosCount = items.length - videosCount;
+    const docCount = items.filter((x) => x.asDocument).length;
     const cookieState = loadInstagramCookies().source;
     const silentNotice =
       videosCount > 0 && !sharedMusicBuffer && (resolved.meta.silentVideosNotice || silentVideosCount === videosCount);
     console.log(
       `[Instagram] media OK engine=${resolved.engine} cookies=${cookieState} count=${items.length}/${specs.length} videos=${videosCount} photos=${photosCount}` +
         (sharedMusicBuffer ? ' muxedMusic=true' : '') +
-        (silentNotice ? ' silentWithoutSession=true' : '')
+        (silentNotice ? ' silentWithoutSession=true' : '') +
+        (docCount > 0 ? ` asDocument=${docCount}` : '')
     );
 
     return {
@@ -990,21 +1119,35 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
   // Tier 3: Optional yt-dlp fallback when installed on the server
   if (hasYtDlp) {
     const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-igyt-'));
+    let keepJobDir = false;
     try {
       const sourcePath = await runYtDlpInstagram(target.url, jobDir, 'video');
       const stats = fs.statSync(sourcePath);
-      if (stats.size > MAX_MEDIA_BYTES) {
+      if (stats.size > MAX_DOC_MEDIA_BYTES) {
         throw new Error(
-          `El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite (${MAX_MEDIA_MB} MB).`
+          `El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite máximo (${MAX_DOC_MEDIA_MB} MB).`
         );
       }
       const [probe, thumb] = await Promise.all([
         hasFfprobe ? probeMediaInfo(sourcePath) : Promise.resolve(null),
         hasFfmpeg ? extractVideoFrameJpeg(sourcePath, path.join(jobDir, 't.jpg')) : Promise.resolve(undefined),
       ]);
-      const buffer = fs.readFileSync(sourcePath);
+      const asDocument = stats.size > MAX_MEDIA_BYTES;
+      let buffer: Buffer = Buffer.alloc(0);
+      let filePath: string | undefined;
+      let fileName: string | undefined;
+      let cleanup: (() => void) | undefined;
+      if (asDocument) {
+        keepJobDir = true;
+        filePath = sourcePath;
+        fileName = sanitizeMp4Filename(`instagram-${target.shortcode}`, 'instagram-video');
+        cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+      } else {
+        buffer = fs.readFileSync(sourcePath);
+      }
       console.log(
-        `[Instagram] media OK engine=yt-dlp count=1/1 sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}`
+        `[Instagram] media OK engine=yt-dlp count=1/1 sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}` +
+          (asDocument ? ' asDocument=true' : '')
       );
       return {
         kind: 'media',
@@ -1023,6 +1166,11 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
             index: 1,
             mediaType: 'video',
             buffer,
+            filePath,
+            fileName,
+            sizeBytes: stats.size,
+            asDocument,
+            cleanup,
             mimetype: 'video/mp4',
             width: probe?.width || 0,
             height: probe?.height || 0,
@@ -1033,7 +1181,9 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
         engine: 'yt-dlp',
       };
     } finally {
-      fs.rmSync(jobDir, { recursive: true, force: true });
+      if (!keepJobDir) {
+        fs.rmSync(jobDir, { recursive: true, force: true });
+      }
     }
   }
 

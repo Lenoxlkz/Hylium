@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
-import { downloadBufferChunked, downloadToFileChunked } from './chunkedDownload.js';
+import {
+  downloadBufferChunked,
+  downloadToFileChunked,
+  MAX_DOC_MEDIA_BYTES,
+  MAX_DOC_MEDIA_MB,
+  sanitizeMp4Filename,
+} from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,6 +62,11 @@ export interface DownloadedXMediaItem {
   mediaType: 'image' | 'video';
   isGif?: boolean;
   buffer: Buffer;
+  filePath?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  asDocument?: boolean;
+  cleanup?: () => void;
   mimetype: string;
   width: number;
   height: number;
@@ -528,6 +539,7 @@ async function downloadXVideoToFile(
     },
     timeoutMs: 90_000,
     validateUrl: isAllowedXMediaHost,
+    logLabel: 'X',
   });
   if (res.usedChunks) {
     console.log(
@@ -624,7 +636,7 @@ async function runYtDlpX(url: string, jobDir: string, mode: 'video' | 'audio'): 
     '--no-warnings',
     '--restrict-filenames',
     '--max-filesize',
-    `${MAX_MEDIA_MB}M`,
+    `${mode === 'video' ? MAX_DOC_MEDIA_MB : MAX_MEDIA_MB}M`,
     '-o',
     outTpl,
   ];
@@ -638,7 +650,7 @@ async function runYtDlpX(url: string, jobDir: string, mode: 'video' | 'audio'): 
   }
   args.push('--', url);
 
-  await execFileAsync(bin, args, { timeout: 90_000, maxBuffer: 4 * 1024 * 1024 });
+  await execFileAsync(bin, args, { timeout: mode === 'video' ? 180_000 : 90_000, maxBuffer: 4 * 1024 * 1024 });
   const files = fs
     .readdirSync(jobDir)
     .filter((f) => f.startsWith('x-source.') && !f.endsWith('.part') && !f.endsWith('.ytdl'));
@@ -668,8 +680,9 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
 
   if (resolved) {
     const isSingle = resolved.items.length === 1;
-    const maxItemBytes = isSingle ? MAX_MEDIA_BYTES : MAX_CAROUSEL_ITEM_BYTES;
+    const maxItemBytes = isSingle ? MAX_DOC_MEDIA_BYTES : MAX_CAROUSEL_ITEM_BYTES;
     const results: Array<DownloadedXMediaItem | null> = new Array(resolved.items.length).fill(null);
+    let lastItemError = '';
 
     const concurrency = 4;
     let nextIdx = 0;
@@ -690,18 +703,26 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
           let width = spec.width;
           let height = spec.height;
           let seconds = spec.durationSeconds;
-          let finalBuffer: Buffer | null = null;
+          let finalBuffer: Buffer = Buffer.alloc(0);
           let finalMime = spec.type === 'video' ? 'video/mp4' : 'image/jpeg';
+          let filePath: string | undefined;
+          let fileName: string | undefined;
+          let sizeBytes: number | undefined;
+          let asDocument = false;
+          let cleanup: (() => void) | undefined;
           let lastCandErr: any = null;
 
-          if (isSingle && spec.type === 'video' && hasFfmpeg) {
+          if (isSingle && spec.type === 'video') {
             const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xv-'));
+            let keepJobDir = false;
             try {
               const tmpMp4 = path.join(jobDir, 'v.mp4');
+              let downloadedBytes = 0;
               for (const candUrl of candidates) {
                 try {
                   const dl = await downloadXVideoToFile(candUrl, tmpMp4, maxItemBytes);
                   finalMime = dl.mimetype;
+                  downloadedBytes = dl.totalBytes;
                   lastCandErr = null;
                   break;
                 } catch (candErr: any) {
@@ -718,15 +739,30 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
 
               const [probe, thumb] = await Promise.all([
                 hasFfprobe ? probeMediaInfo(tmpMp4) : Promise.resolve(null),
-                extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg')),
+                hasFfmpeg ? extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg')) : Promise.resolve(undefined),
               ]);
               if (probe?.width) width = probe.width;
               if (probe?.height) height = probe.height;
               if (probe?.durationSeconds) seconds = probe.durationSeconds;
               jpegThumbnail = thumb;
-              finalBuffer = fs.readFileSync(tmpMp4);
+              sizeBytes = downloadedBytes || fs.statSync(tmpMp4).size;
+
+              if (sizeBytes > MAX_MEDIA_BYTES) {
+                // Keep on disk and stream via Baileys document upload (no RAM spike)
+                asDocument = true;
+                filePath = tmpMp4;
+                fileName = sanitizeMp4Filename(resolved!.meta.title, `x-${resolved!.meta.statusId}`);
+                keepJobDir = true;
+                cleanup = () => {
+                  fs.rmSync(jobDir, { recursive: true, force: true });
+                };
+              } else {
+                finalBuffer = fs.readFileSync(tmpMp4);
+              }
             } finally {
-              fs.rmSync(jobDir, { recursive: true, force: true });
+              if (!keepJobDir) {
+                fs.rmSync(jobDir, { recursive: true, force: true });
+              }
             }
           } else {
             for (const candUrl of candidates) {
@@ -734,13 +770,14 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
                 const downloaded = await downloadXBuffer(candUrl, spec.type, maxItemBytes);
                 finalBuffer = downloaded.buffer;
                 finalMime = downloaded.mimetype;
+                sizeBytes = downloaded.buffer.length;
                 lastCandErr = null;
                 break;
               } catch (candErr: any) {
                 lastCandErr = candErr;
               }
             }
-            if (lastCandErr || !finalBuffer) {
+            if (lastCandErr || finalBuffer.length === 0) {
               throw lastCandErr || new Error('No se pudo descargar el archivo de X.');
             }
           }
@@ -750,6 +787,11 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
             mediaType: spec.type,
             isGif: spec.isGif,
             buffer: finalBuffer,
+            filePath,
+            fileName,
+            sizeBytes,
+            asDocument,
+            cleanup,
             mimetype: finalMime,
             width,
             height,
@@ -757,7 +799,8 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
             jpegThumbnail,
           };
         } catch (err: any) {
-          console.warn(`[X] item #${idx + 1} (${spec.type}) fallo:`, err?.message || err);
+          lastItemError = err?.message || String(err);
+          console.warn(`[X] item #${idx + 1} (${spec.type}) fallo:`, lastItemError);
         }
       }
     });
@@ -765,13 +808,17 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
     await Promise.all(workers);
     const items = results.filter((x): x is DownloadedXMediaItem => Boolean(x));
     if (items.length === 0) {
-      throw new Error('No se pudo descargar ningún archivo multimedia de la publicación de X.');
+      throw new Error(
+        lastItemError || 'No se pudo descargar ningún archivo multimedia de la publicación de X.'
+      );
     }
 
     const videosCount = items.filter((x) => x.mediaType === 'video').length;
     const photosCount = items.length - videosCount;
+    const docCount = items.filter((x) => x.asDocument).length;
     console.log(
-      `[X] media OK engine=${resolved.engine} count=${items.length}/${resolved.items.length} videos=${videosCount} photos=${photosCount}`
+      `[X] media OK engine=${resolved.engine} count=${items.length}/${resolved.items.length} videos=${videosCount} photos=${photosCount}` +
+        (docCount > 0 ? ` asDocument=${docCount}` : '')
     );
 
     return {
@@ -790,18 +837,36 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
   // Optional fallback via yt-dlp for protected/age-gated posts when cookies are configured
   if (hasYtDlp) {
     const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xyt-'));
+    let keepJobDir = false;
     try {
       const sourcePath = await runYtDlpX(target.url, jobDir, 'video');
       const stats = fs.statSync(sourcePath);
-      if (stats.size > MAX_MEDIA_BYTES) {
-        throw new Error(`El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite (${MAX_MEDIA_MB} MB).`);
+      if (stats.size > MAX_DOC_MEDIA_BYTES) {
+        throw new Error(
+          `El video pesa ${(stats.size / 1024 / 1024).toFixed(1)} MB y supera el límite máximo (${MAX_DOC_MEDIA_MB} MB).`
+        );
       }
       const [probe, thumb] = await Promise.all([
         hasFfprobe ? probeMediaInfo(sourcePath) : Promise.resolve(null),
         hasFfmpeg ? extractVideoFrameJpeg(sourcePath, path.join(jobDir, 't.jpg')) : Promise.resolve(undefined),
       ]);
-      const buffer = fs.readFileSync(sourcePath);
-      console.log(`[X] media OK engine=yt-dlp count=1/1 sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}`);
+      const asDocument = stats.size > MAX_MEDIA_BYTES;
+      let buffer: Buffer = Buffer.alloc(0);
+      let filePath: string | undefined;
+      let fileName: string | undefined;
+      let cleanup: (() => void) | undefined;
+      if (asDocument) {
+        keepJobDir = true;
+        filePath = sourcePath;
+        fileName = sanitizeMp4Filename(`x-${target.statusId}`, 'x-video');
+        cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+      } else {
+        buffer = fs.readFileSync(sourcePath);
+      }
+      console.log(
+        `[X] media OK engine=yt-dlp count=1/1 sizeMB=${(stats.size / 1024 / 1024).toFixed(2)}` +
+          (asDocument ? ' asDocument=true' : '')
+      );
       return {
         kind: 'media',
         meta: {
@@ -819,6 +884,11 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
             index: 1,
             mediaType: 'video',
             buffer,
+            filePath,
+            fileName,
+            sizeBytes: stats.size,
+            asDocument,
+            cleanup,
             mimetype: 'video/mp4',
             width: probe?.width || 0,
             height: probe?.height || 0,
@@ -829,7 +899,9 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
         engine: 'yt-dlp',
       };
     } finally {
-      fs.rmSync(jobDir, { recursive: true, force: true });
+      if (!keepJobDir) {
+        fs.rmSync(jobDir, { recursive: true, force: true });
+      }
     }
   }
 

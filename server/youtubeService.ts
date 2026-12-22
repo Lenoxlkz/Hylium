@@ -7,7 +7,12 @@ import vm from 'node:vm';
 import yts from 'yt-search';
 import { Innertube, ClientType, Platform } from 'youtubei.js';
 import { parseCookiesInput } from './cookieUtils.js';
-import { downloadToFileChunked } from './chunkedDownload.js';
+import {
+  downloadToFileChunked,
+  MAX_DOC_MEDIA_BYTES,
+  MAX_DOC_MEDIA_MB,
+  sanitizeMp4Filename,
+} from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -123,6 +128,11 @@ export interface DownloadedVideoMedia {
   kind: 'video';
   meta: YouTubeSearchItem;
   buffer: Buffer;
+  filePath?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  asDocument?: boolean;
+  cleanup?: () => void;
   mimetype: 'video/mp4';
   seconds: number;
   width: number;
@@ -712,6 +722,7 @@ async function downloadStreamToFile(
       Accept: '*/*',
     },
     timeoutMs: 90_000,
+    logLabel: 'YouTube',
   });
   if (res.usedChunks) {
     console.log(
@@ -835,7 +846,7 @@ async function runYtDlpDownload(
     '--no-warnings',
     '--restrict-filenames',
     '--max-filesize',
-    `${MAX_MEDIA_MB}M`,
+    `${mode === 'video' ? MAX_DOC_MEDIA_MB : MAX_MEDIA_MB}M`,
     '-o',
     outputTemplate,
   ];
@@ -857,7 +868,7 @@ async function runYtDlpDownload(
 
   args.push('--', videoUrl);
 
-  await execFileAsync(bin, args, { timeout: 110_000, maxBuffer: 4 * 1024 * 1024 });
+  await execFileAsync(bin, args, { timeout: mode === 'video' ? 180_000 : 110_000, maxBuffer: 4 * 1024 * 1024 });
 
   const files = fs
     .readdirSync(jobDir)
@@ -928,6 +939,7 @@ export async function downloadYouTubeVideo(queryOrUrl: string): Promise<Download
   }
 
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-ytv-'));
+  let keepJobDir = false;
   try {
     let sourcePath = '';
     let engine: 'yt-dlp' | 'innertube' = 'innertube';
@@ -954,58 +966,68 @@ export async function downloadYouTubeVideo(queryOrUrl: string): Promise<Download
       }
     }
 
-    const finalMp4Path = path.join(jobDir, 'whatsapp-native.mp4');
-    if (caps.ffmpeg) {
-      const probe = await probeMediaInfo(sourcePath);
-      const isAlreadyWhatsAppSafe =
-        sourcePath.toLowerCase().endsWith('.mp4') &&
-        probe.videoCodec === 'h264' &&
-        (probe.audioCodec === 'aac' || probe.audioCodec === '');
+    const rawStats = fs.statSync(sourcePath);
+    if (rawStats.size > MAX_DOC_MEDIA_BYTES) {
+      throw new Error(
+        `El video pesa ${(rawStats.size / 1024 / 1024).toFixed(1)} MB y supera el límite máximo (${MAX_DOC_MEDIA_MB} MB).`
+      );
+    }
 
-      if (isAlreadyWhatsAppSafe) {
-        await execFileAsync(
-          'ffmpeg',
-          ['-y', '-i', sourcePath, '-c', 'copy', '-movflags', '+faststart', finalMp4Path],
-          { timeout: 45_000 }
-        );
-      } else {
-        await execFileAsync(
-          'ffmpeg',
-          [
-            '-y',
-            '-i',
-            sourcePath,
-            '-vf',
-            'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-            '-c:v',
-            'libx264',
-            '-preset',
-            'veryfast',
-            '-crf',
-            '26',
-            '-pix_fmt',
-            'yuv420p',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '128k',
-            '-movflags',
-            '+faststart',
-            finalMp4Path,
-          ],
-          { timeout: 110_000 }
-        );
+    // Large videos (> MAX_MEDIA_BYTES) skip heavy re-encoding and stream straight as MP4 documents
+    let finalMp4Path = sourcePath;
+    if (rawStats.size <= MAX_MEDIA_BYTES) {
+      const remuxedPath = path.join(jobDir, 'whatsapp-native.mp4');
+      if (caps.ffmpeg) {
+        const probe = await probeMediaInfo(sourcePath);
+        const isAlreadyWhatsAppSafe =
+          sourcePath.toLowerCase().endsWith('.mp4') &&
+          probe.videoCodec === 'h264' &&
+          (probe.audioCodec === 'aac' || probe.audioCodec === '');
+
+        if (isAlreadyWhatsAppSafe) {
+          await execFileAsync(
+            'ffmpeg',
+            ['-y', '-i', sourcePath, '-c', 'copy', '-movflags', '+faststart', remuxedPath],
+            { timeout: 45_000 }
+          );
+        } else {
+          await execFileAsync(
+            'ffmpeg',
+            [
+              '-y',
+              '-i',
+              sourcePath,
+              '-vf',
+              'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+              '-c:v',
+              'libx264',
+              '-preset',
+              'veryfast',
+              '-crf',
+              '26',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '128k',
+              '-movflags',
+              '+faststart',
+              remuxedPath,
+            ],
+            { timeout: 110_000 }
+          );
+        }
+        finalMp4Path = remuxedPath;
       }
-    } else {
-      fs.copyFileSync(sourcePath, finalMp4Path);
     }
 
     const stats = fs.statSync(finalMp4Path);
-    if (stats.size > MAX_MEDIA_BYTES) {
+    if (stats.size > MAX_DOC_MEDIA_BYTES) {
       throw new Error(
         `El video procesado pesa ${(stats.size / 1024 / 1024).toFixed(
           1
-        )} MB y supera el límite configurado (${MAX_MEDIA_MB} MB).`
+        )} MB y supera el límite máximo (${MAX_DOC_MEDIA_MB} MB).`
       );
     }
 
@@ -1015,10 +1037,29 @@ export async function downloadYouTubeVideo(queryOrUrl: string): Promise<Download
       (caps.ffmpeg ? await extractVideoFrameJpeg(finalMp4Path, thumbPath) : undefined) ||
       (await fetchSafeThumbnail(meta.thumbnailUrl));
 
+    const asDocument = stats.size > MAX_MEDIA_BYTES;
+    let buffer: Buffer = Buffer.alloc(0);
+    let filePath: string | undefined;
+    let fileName: string | undefined;
+    let cleanup: (() => void) | undefined;
+    if (asDocument) {
+      keepJobDir = true;
+      filePath = finalMp4Path;
+      fileName = sanitizeMp4Filename(meta.title, `youtube-${meta.videoId}`);
+      cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+    } else {
+      buffer = fs.readFileSync(finalMp4Path);
+    }
+
     return {
       kind: 'video',
       meta,
-      buffer: fs.readFileSync(finalMp4Path),
+      buffer,
+      filePath,
+      fileName,
+      sizeBytes: stats.size,
+      asDocument,
+      cleanup,
       mimetype: 'video/mp4',
       seconds: finalProbe?.durationSeconds || meta.durationSeconds || 1,
       width: finalProbe?.width || 640,
@@ -1027,7 +1068,9 @@ export async function downloadYouTubeVideo(queryOrUrl: string): Promise<Download
       engine,
     };
   } finally {
-    fs.rmSync(jobDir, { recursive: true, force: true });
+    if (!keepJobDir) {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -1100,8 +1143,8 @@ async function downloadVideoWithInnertube(
             const vPath = path.join(jobDir, `v.${vExt}`);
             const aPath = path.join(jobDir, `a.${aExt}`);
             await Promise.all([
-              downloadStreamToFile(vUrl, vPath, MAX_MEDIA_BYTES, clientType),
-              downloadStreamToFile(aUrl, aPath, MAX_MEDIA_BYTES, clientType),
+              downloadStreamToFile(vUrl, vPath, MAX_DOC_MEDIA_BYTES, clientType),
+              downloadStreamToFile(aUrl, aPath, MAX_DOC_MEDIA_BYTES, clientType),
             ]);
             const bothMp4Avc =
               vExt === 'mp4' &&
@@ -1113,7 +1156,7 @@ async function downloadVideoWithInnertube(
               bothMp4Avc
                 ? ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', muxPath]
                 : ['-y', '-i', vPath, '-i', aPath, '-c', 'copy', muxPath],
-              { timeout: 60_000 }
+              { timeout: 90_000 }
             );
             return muxPath;
           } catch (dlErr: any) {
@@ -1134,7 +1177,7 @@ async function downloadVideoWithInnertube(
       try {
         const ext = String(fmt.mime_type || '').includes('webm') ? 'webm' : 'mp4';
         const out = path.join(jobDir, `combined.${ext}`);
-        await downloadStreamToFile(url, out, MAX_MEDIA_BYTES, clientType);
+        await downloadStreamToFile(url, out, MAX_DOC_MEDIA_BYTES, clientType);
         return out;
       } catch (dlErr: any) {
         console.warn(`[YouTube] client=${clientType} combined dl fallo:`, dlErr?.message || dlErr);
