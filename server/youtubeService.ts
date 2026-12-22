@@ -6,6 +6,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import yts from 'yt-search';
 import { Innertube, ClientType, Platform } from 'youtubei.js';
+import { parseCookiesInput } from './cookieUtils.js';
+import { downloadToFileChunked } from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -236,37 +238,6 @@ function maybeDecodeBase64CookiePayload(raw: string): string | null {
   return null;
 }
 
-function parseNetscapeCookiesToHeader(content: string): string {
-  const pairs: string[] = [];
-  const seen = new Set<string>();
-  const nowSec = Math.floor(Date.now() / 1000);
-
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
-    const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
-    const parts = clean.split('\t');
-    if (parts.length < 7) continue;
-
-    const domain = parts[0].toLowerCase();
-    if (!domain.includes('youtube.com') && !domain.includes('google.com')) continue;
-
-    const expires = Number(parts[4] || 0);
-    if (expires > 0 && expires < nowSec) continue;
-
-    const name = parts[5].trim();
-    const value = parts[6].trim();
-    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value) || seen.has(name)) {
-      continue;
-    }
-
-    seen.add(name);
-    pairs.push(`${name}=${value}`);
-  }
-
-  return pairs.join('; ');
-}
-
 function parseCookieHeaderValue(header: string, name: string): string | null {
   const parts = header.split(';');
   for (const part of parts) {
@@ -322,9 +293,13 @@ function analyzeParsedCookie(
     };
   }
 
-  const netscapeHeader = parseNetscapeCookiesToHeader(text);
-  const isNetscape = Boolean(netscapeHeader);
-  const header = (isNetscape ? netscapeHeader : text.replace(/^cookie:\s*/i, '').trim()) || null;
+  const parsed = parseCookiesInput(
+    text,
+    ['youtube.com', 'google.com'],
+    '.youtube.com',
+    ['SAPISID', 'SID', '__Secure-3PSID', '__Secure-3PAPISID', 'LOGIN_INFO']
+  );
+  const header = parsed.header;
   const hasSessionCookies = Boolean(
     header &&
       /(?:^|;\s*)(?:SAPISID|SID|__Secure-1PSID|__Secure-3PSID|__Secure-1PAPISID|__Secure-3PAPISID)=/i.test(
@@ -338,7 +313,7 @@ function analyzeParsedCookie(
 
   return {
     header,
-    rawNetscape: isNetscape ? text : null,
+    rawNetscape: parsed.rawNetscape,
     source,
     looksLikeHashOnly: false,
     hasSessionCookies,
@@ -392,7 +367,9 @@ function loadYouTubeCookies(): ParsedCookieInfo {
     if (
       /^(?:SAPISID(?:1P|3P)?HASH)\b/i.test(rawPathEnv) ||
       rawPathEnv.includes(';') ||
-      rawPathEnv.includes('\t')
+      rawPathEnv.includes('\t') ||
+      rawPathEnv.startsWith('[') ||
+      rawPathEnv.startsWith('{')
     ) {
       return analyzeParsedCookie(rawPathEnv, 'YT_COOKIES_PATH');
     }
@@ -728,69 +705,18 @@ async function downloadStreamToFile(
   maxBytes: number,
   clientType?: ClientType
 ): Promise<void> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90_000);
-
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': getUserAgentForClient(clientType),
-        Accept: '*/*',
-      },
-    });
-    if (!res.ok || !res.body) {
-      throw new Error(`HTTP ${res.status} descargando stream de medios`);
-    }
-
-    const contentLen = Number(res.headers.get('content-length') || 0);
-    if (contentLen > maxBytes) {
-      throw new Error(
-        `El archivo supera el límite permitido para WhatsApp (${MAX_MEDIA_MB} MB).`
-      );
-    }
-
-    const writer = fs.createWriteStream(outPath);
-    let total = 0;
-    const reader = res.body.getReader();
-
-    await new Promise<void>((resolve, reject) => {
-      writer.on('error', reject);
-      writer.on('finish', resolve);
-
-      (async () => {
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) {
-              writer.end();
-              break;
-            }
-            if (value) {
-              total += value.byteLength;
-              if (total > maxBytes) {
-                writer.destroy();
-                reader.cancel().catch(() => {});
-                reject(
-                  new Error(
-                    `El archivo supera el límite máximo configurado (${MAX_MEDIA_MB} MB).`
-                  )
-                );
-                return;
-              }
-              if (!writer.write(Buffer.from(value))) {
-                await new Promise<void>((r) => writer.once('drain', r));
-              }
-            }
-          }
-        } catch (err) {
-          writer.destroy();
-          reject(err);
-        }
-      })();
-    });
-  } finally {
-    clearTimeout(timer);
+  const res = await downloadToFileChunked(url, outPath, {
+    maxBytes,
+    headers: {
+      'User-Agent': getUserAgentForClient(clientType),
+      Accept: '*/*',
+    },
+    timeoutMs: 90_000,
+  });
+  if (res.usedChunks) {
+    console.log(
+      `[YouTube] descarga por bloques OK chunks=${res.chunksCount} sizeMB=${(res.totalBytes / 1024 / 1024).toFixed(2)}`
+    );
   }
 }
 

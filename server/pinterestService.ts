@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseCookiesInput } from './cookieUtils.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -117,47 +118,26 @@ function cleanText(raw: unknown): string {
 }
 
 function parseCookieHeaderFromText(raw: string): string | null {
-  const text = raw.trim();
-  if (!text) return null;
-  if (!text.includes('\t') && text.includes('=')) {
-    return text.replace(/^cookie:\s*/i, '').trim();
-  }
-  const pairs: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || (trimmed.startsWith('#') && !trimmed.startsWith('#HttpOnly_'))) continue;
-    const clean = trimmed.replace(/^#HttpOnly_/, '');
-    const cols = clean.split('\t');
-    if (cols.length < 7) continue;
-    const domain = cols[0].toLowerCase();
-    if (!domain.includes('pinterest')) continue;
-    const name = cols[5]?.trim();
-    const val = cols[6]?.trim();
-    if (name && val) pairs.push(`${name}=${val}`);
-  }
-  return pairs.length > 0 ? pairs.join('; ') : null;
+  return parseCookiesInput(raw, ['pinterest'], '.pinterest.com', ['_pinterest_sess']).header;
 }
 
 function getPinterestCookies(): ParsedCookieInfo {
   const b64 = process.env.PIN_COOKIES_B64?.trim() || '';
   if (b64) {
-    try {
-      const decoded = Buffer.from(b64, 'base64').toString('utf8');
-      const header = parseCookieHeaderFromText(decoded) || parseCookieHeaderFromText(b64);
-      return { header, source: 'PIN_COOKIES_B64' };
-    } catch {
-      return { header: parseCookieHeaderFromText(b64), source: 'PIN_COOKIES_B64' };
-    }
+    const header = parseCookieHeaderFromText(b64);
+    return { header, source: header ? 'PIN_COOKIES_B64' : 'none' };
   }
   const raw = process.env.PIN_COOKIES?.trim() || '';
   if (raw) {
-    return { header: parseCookieHeaderFromText(raw), source: 'PIN_COOKIES' };
+    const header = parseCookieHeaderFromText(raw);
+    return { header, source: header ? 'PIN_COOKIES' : 'none' };
   }
   const cookiePath = process.env.PIN_COOKIES_PATH?.trim() || '';
   if (cookiePath && fs.existsSync(cookiePath)) {
     try {
       const content = fs.readFileSync(cookiePath, 'utf8');
-      return { header: parseCookieHeaderFromText(content), source: 'PIN_COOKIES_PATH' };
+      const header = parseCookieHeaderFromText(content);
+      return { header, source: header ? 'PIN_COOKIES_PATH' : 'none' };
     } catch {
       return { header: null, source: 'none' };
     }

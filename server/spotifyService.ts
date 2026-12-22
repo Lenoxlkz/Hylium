@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { parseCookiesInput } from './cookieUtils.js';
 import {
   searchYouTube,
   downloadYouTubeVoiceNote,
@@ -77,35 +78,9 @@ interface SpotifyAccessTokenCache {
 let cachedSpotifyToken: SpotifyAccessTokenCache | null = null;
 
 function parseSpotifyCookieHeader(raw: string): { header: string | null; hasSpDc: boolean } {
-  const text = raw.trim();
-  if (!text) return { header: null, hasSpDc: false };
-
-  if (!text.includes('\t') && text.includes('=')) {
-    const cleaned = text.replace(/^cookie:\s*/i, '').trim();
-    const hasSpDc = /(?:^|;\s*)sp_dc=[^;\s]+/i.test(cleaned);
-    return { header: cleaned, hasSpDc };
-  }
-
-  const pairs: string[] = [];
-  let hasSpDc = false;
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || (trimmed.startsWith('#') && !trimmed.startsWith('#HttpOnly_'))) continue;
-    const clean = trimmed.replace(/^#HttpOnly_/, '');
-    const cols = clean.split('\t');
-    if (cols.length < 7) continue;
-    const domain = cols[0].toLowerCase();
-    if (!domain.includes('spotify')) continue;
-    const name = cols[5]?.trim();
-    const val = cols[6]?.trim();
-    if (!name || !val) continue;
-    if (name === 'sp_dc') hasSpDc = true;
-    pairs.push(`${name}=${val}`);
-  }
-  return {
-    header: pairs.length > 0 ? pairs.join('; ') : null,
-    hasSpDc,
-  };
+  const parsed = parseCookiesInput(raw, ['spotify'], '.spotify.com', ['sp_dc']);
+  const hasSpDc = Boolean(parsed.header && /(?:^|;\s*)sp_dc=[^;\s]+/i.test(parsed.header));
+  return { header: parsed.header, hasSpDc };
 }
 
 function readRawSpotifyCookies(): {

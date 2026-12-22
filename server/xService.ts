@@ -3,6 +3,8 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseCookiesInput } from './cookieUtils.js';
+import { downloadBufferChunked, downloadToFileChunked } from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -84,6 +86,7 @@ interface ResolvedXMediaSpec {
   isGif?: boolean;
   url: string;
   fallbackUrl?: string;
+  candidateUrls?: string[];
   width: number;
   height: number;
   durationSeconds: number;
@@ -174,64 +177,14 @@ function isAllowedXMediaHost(urlStr: string): boolean {
   }
 }
 
-function maybeDecodeBase64Cookies(raw: string): string | null {
-  const compact = raw.replace(/\s+/g, '');
-  if (compact.length < 30 || compact.includes(';')) return null;
-  const eqIndex = compact.indexOf('=');
-  if (eqIndex !== -1 && eqIndex < compact.length - 2) return null;
-  if (!/^[A-Za-z0-9+/=_-]+$/.test(compact)) return null;
-  try {
-    const normalized = compact.replace(/-/g, '+').replace(/_/g, '/');
-    const decoded = Buffer.from(normalized, 'base64').toString('utf8').trim();
-    if (
-      decoded.includes('x.com\t') ||
-      decoded.includes('twitter.com\t') ||
-      decoded.includes('auth_token') ||
-      decoded.includes('# Netscape')
-    ) {
-      return decoded;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function parseNetscapeToHeader(content: string): string {
-  const pairs: string[] = [];
-  const seen = new Set<string>();
-  const nowSec = Math.floor(Date.now() / 1000);
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
-    const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
-    const parts = clean.split('\t');
-    if (parts.length < 7) continue;
-    const domain = parts[0].toLowerCase();
-    if (!domain.includes('x.com') && !domain.includes('twitter.com')) continue;
-    const expires = Number(parts[4] || 0);
-    if (expires > 0 && expires < nowSec) continue;
-    const name = parts[5].trim();
-    const value = parts[6].trim();
-    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value) || seen.has(name)) {
-      continue;
-    }
-    seen.add(name);
-    pairs.push(`${name}=${value}`);
-  }
-  return pairs.join('; ');
-}
-
 function loadXCookies(): ParsedCookieInfo {
   const rawB64 = process.env.X_COOKIES_B64?.trim() || '';
   const rawHdr = process.env.X_COOKIES?.trim() || '';
   const rawPath = process.env.X_COOKIES_PATH?.trim() || '';
 
   const parseText = (raw: string): ParsedCookieInfo => {
-    const decoded = maybeDecodeBase64Cookies(raw) || raw;
-    const netscape = parseNetscapeToHeader(decoded);
-    const header = (netscape || decoded.replace(/^cookie:\s*/i, '').trim()) || null;
-    return { header, rawNetscape: netscape ? decoded : null };
+    const parsed = parseCookiesInput(raw, ['x.com', 'twitter.com'], '.x.com', ['auth_token', 'ct0']);
+    return { header: parsed.header, rawNetscape: parsed.rawNetscape };
   };
 
   if (rawB64) return parseText(rawB64);
@@ -284,8 +237,9 @@ function writeTempXCookies(jobDir: string, info: ParsedCookieInfo): string | nul
 function pickBestMp4Variant(
   variants: any[] | undefined,
   fallbackUrl: string,
-  preferCompact: boolean
-): { url: string; fallbackUrl?: string } {
+  preferCompact: boolean,
+  durationSeconds: number = 0
+): { url: string; fallbackUrl?: string; candidateUrls: string[] } {
   const mp4s = Array.isArray(variants)
     ? variants
         .filter(
@@ -299,17 +253,40 @@ function pickBestMp4Variant(
     : [];
 
   if (mp4s.length === 0) {
-    return { url: fallbackUrl };
+    return { url: fallbackUrl, candidateUrls: [fallbackUrl] };
   }
 
-  // Prefer crisp H.264 MP4 within safe bitrate limits for fast WhatsApp delivery
-  const targetMaxBitrate = preferCompact ? 2_600_000 : 4_500_000;
-  const ideal = mp4s.find((v) => Number(v.bitrate || 0) > 0 && Number(v.bitrate) <= targetMaxBitrate);
-  const chosen = ideal || mp4s[0];
-  const lower = mp4s.length > 1 ? mp4s[mp4s.length - 1] : undefined;
+  // Account for long videos so we pick the highest quality MP4 estimated to fit inside MAX_MEDIA_BYTES
+  const durationBudgetBps =
+    durationSeconds >= 30
+      ? Math.floor(((MAX_MEDIA_BYTES * 8) / durationSeconds) * 0.9)
+      : Number.POSITIVE_INFINITY;
+  const targetMaxBitrate = Math.min(
+    preferCompact ? 2_600_000 : 4_500_000,
+    durationBudgetBps
+  );
+
+  const ideal = mp4s.find(
+    (v) => Number(v.bitrate || 0) > 0 && Number(v.bitrate) <= targetMaxBitrate
+  );
+  const chosen = ideal || mp4s[mp4s.length - 1];
+  const chosenIdx = mp4s.indexOf(chosen);
+
+  // Order candidates: chosen first, then progressively lower bitrates (for fast size-cap fallback)
+  const ordered = [chosen, ...mp4s.slice(chosenIdx + 1)];
+  const candidateUrls: string[] = [];
+  const seen = new Set<string>();
+  for (const v of ordered) {
+    if (v?.url && !seen.has(v.url)) {
+      seen.add(v.url);
+      candidateUrls.push(v.url);
+    }
+  }
+  const fallback = candidateUrls.length > 1 ? candidateUrls[1] : undefined;
   return {
-    url: chosen.url,
-    fallbackUrl: lower && lower.url !== chosen.url ? lower.url : undefined,
+    url: candidateUrls[0],
+    fallbackUrl: fallback,
+    candidateUrls,
   };
 }
 
@@ -385,15 +362,17 @@ async function resolveViaFxTwitter(
         durationSeconds: 0,
       });
     } else if (type === 'video' || type === 'gif') {
-      const picked = pickBestMp4Variant(m.variants, url, preferCompact);
+      const durationSeconds = Math.max(0, Math.round(Number(m.duration || 0)));
+      const picked = pickBestMp4Variant(m.variants, url, preferCompact, durationSeconds);
       items.push({
         type: 'video',
         isGif: type === 'gif',
         url: picked.url,
         fallbackUrl: picked.fallbackUrl,
+        candidateUrls: picked.candidateUrls,
         width: Number(m.width || 0),
         height: Number(m.height || 0),
-        durationSeconds: Math.max(0, Math.round(Number(m.duration || 0))),
+        durationSeconds,
       });
     }
   }
@@ -512,39 +491,55 @@ async function downloadXBuffer(
   expectedType: 'image' | 'video',
   maxBytes: number
 ): Promise<{ buffer: Buffer; mimetype: string }> {
-  if (!isAllowedXMediaHost(url)) {
-    throw new Error('La URL de medios no pertenece a un CDN permitido de X.');
-  }
-  const res = await fetch(url, {
-    redirect: 'follow',
+  const res = await downloadBufferChunked(url, {
+    maxBytes,
     headers: {
       'User-Agent': BROWSER_UA,
       Accept: expectedType === 'video' ? 'video/mp4,video/*;q=0.9,*/*;q=0.8' : 'image/*,*/*;q=0.8',
     },
-    signal: AbortSignal.timeout(expectedType === 'video' ? 45_000 : 25_000),
+    timeoutMs: expectedType === 'video' ? 75_000 : 25_000,
+    validateUrl: isAllowedXMediaHost,
   });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} descargando ${expectedType === 'video' ? 'video' : 'imagen'} de X`);
+  if (res.usedChunks) {
+    console.log(
+      `[X] descarga por bloques OK chunks=${res.chunksCount} sizeMB=${(res.buffer.length / 1024 / 1024).toFixed(2)}`
+    );
   }
-  if (res.url && !isAllowedXMediaHost(res.url)) {
-    throw new Error('Redirección fuera de los dominios CDN permitidos de X.');
-  }
-  const contentLen = Number(res.headers.get('content-length') || 0);
-  if (contentLen > maxBytes) {
-    throw new Error(`El archivo supera el límite permitido (${Math.round(maxBytes / 1024 / 1024)} MB).`);
-  }
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.length === 0 || buffer.length > maxBytes) {
-    throw new Error('Archivo de X vacío o demasiado grande.');
-  }
-  const rawCt = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const rawCt = res.contentType;
   const mimetype =
     expectedType === 'video'
       ? 'video/mp4'
       : rawCt.startsWith('image/')
       ? rawCt
       : 'image/jpeg';
-  return { buffer, mimetype };
+  return { buffer: res.buffer, mimetype };
+}
+
+async function downloadXVideoToFile(
+  url: string,
+  destPath: string,
+  maxBytes: number
+): Promise<{ totalBytes: number; mimetype: string; usedChunks: boolean; chunksCount: number }> {
+  const res = await downloadToFileChunked(url, destPath, {
+    maxBytes,
+    headers: {
+      'User-Agent': BROWSER_UA,
+      Accept: 'video/mp4,video/*;q=0.9,*/*;q=0.8',
+    },
+    timeoutMs: 90_000,
+    validateUrl: isAllowedXMediaHost,
+  });
+  if (res.usedChunks) {
+    console.log(
+      `[X] video por bloques OK chunks=${res.chunksCount} sizeMB=${(res.totalBytes / 1024 / 1024).toFixed(2)}`
+    );
+  }
+  return {
+    totalBytes: res.totalBytes,
+    mimetype: 'video/mp4',
+    usedChunks: res.usedChunks,
+    chunksCount: res.chunksCount,
+  };
 }
 
 async function probeMediaInfo(filePath: string): Promise<{
@@ -684,24 +679,43 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
         if (idx >= resolved!.items.length) break;
         const spec = resolved!.items[idx];
         try {
-          let downloaded: { buffer: Buffer; mimetype: string };
-          try {
-            downloaded = await downloadXBuffer(spec.url, spec.type, maxItemBytes);
-          } catch (primaryErr) {
-            if (!spec.fallbackUrl) throw primaryErr;
-            downloaded = await downloadXBuffer(spec.fallbackUrl, spec.type, maxItemBytes);
-          }
+          const candidates =
+            spec.candidateUrls && spec.candidateUrls.length > 0
+              ? spec.candidateUrls
+              : spec.fallbackUrl
+              ? [spec.url, spec.fallbackUrl]
+              : [spec.url];
 
           let jpegThumbnail: Buffer | undefined;
           let width = spec.width;
           let height = spec.height;
           let seconds = spec.durationSeconds;
+          let finalBuffer: Buffer | null = null;
+          let finalMime = spec.type === 'video' ? 'video/mp4' : 'image/jpeg';
+          let lastCandErr: any = null;
 
           if (isSingle && spec.type === 'video' && hasFfmpeg) {
             const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xv-'));
             try {
               const tmpMp4 = path.join(jobDir, 'v.mp4');
-              fs.writeFileSync(tmpMp4, downloaded.buffer);
+              for (const candUrl of candidates) {
+                try {
+                  const dl = await downloadXVideoToFile(candUrl, tmpMp4, maxItemBytes);
+                  finalMime = dl.mimetype;
+                  lastCandErr = null;
+                  break;
+                } catch (candErr: any) {
+                  lastCandErr = candErr;
+                  if (candidates.length > 1) {
+                    console.warn(
+                      `[X] variante de video no usable -> siguiente calidad:`,
+                      candErr?.message || candErr
+                    );
+                  }
+                }
+              }
+              if (lastCandErr) throw lastCandErr;
+
               const [probe, thumb] = await Promise.all([
                 hasFfprobe ? probeMediaInfo(tmpMp4) : Promise.resolve(null),
                 extractVideoFrameJpeg(tmpMp4, path.join(jobDir, 't.jpg')),
@@ -710,8 +724,24 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
               if (probe?.height) height = probe.height;
               if (probe?.durationSeconds) seconds = probe.durationSeconds;
               jpegThumbnail = thumb;
+              finalBuffer = fs.readFileSync(tmpMp4);
             } finally {
               fs.rmSync(jobDir, { recursive: true, force: true });
+            }
+          } else {
+            for (const candUrl of candidates) {
+              try {
+                const downloaded = await downloadXBuffer(candUrl, spec.type, maxItemBytes);
+                finalBuffer = downloaded.buffer;
+                finalMime = downloaded.mimetype;
+                lastCandErr = null;
+                break;
+              } catch (candErr: any) {
+                lastCandErr = candErr;
+              }
+            }
+            if (lastCandErr || !finalBuffer) {
+              throw lastCandErr || new Error('No se pudo descargar el archivo de X.');
             }
           }
 
@@ -719,8 +749,8 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
             index: idx + 1,
             mediaType: spec.type,
             isGif: spec.isGif,
-            buffer: downloaded.buffer,
-            mimetype: downloaded.mimetype,
+            buffer: finalBuffer,
+            mimetype: finalMime,
             width,
             height,
             seconds,

@@ -3,6 +3,8 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseCookiesInput } from './cookieUtils.js';
+import { downloadBufferChunked } from './chunkedDownload.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -200,53 +202,6 @@ function isAllowedIgMediaHost(urlStr: string): boolean {
   }
 }
 
-function maybeDecodeBase64Cookies(raw: string): string | null {
-  const compact = raw.replace(/\s+/g, '');
-  if (compact.length < 30 || compact.includes(';')) return null;
-  const eqIndex = compact.indexOf('=');
-  if (eqIndex !== -1 && eqIndex < compact.length - 2) return null;
-  if (!/^[A-Za-z0-9+/=_-]+$/.test(compact)) return null;
-  try {
-    const normalized = compact.replace(/-/g, '+').replace(/_/g, '/');
-    const decoded = Buffer.from(normalized, 'base64').toString('utf8').trim();
-    if (
-      decoded.includes('instagram.com\t') ||
-      decoded.includes('sessionid') ||
-      decoded.includes('# Netscape')
-    ) {
-      return decoded;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function parseNetscapeToHeader(content: string): string {
-  const pairs: string[] = [];
-  const seen = new Set<string>();
-  const nowSec = Math.floor(Date.now() / 1000);
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
-    const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
-    const parts = clean.split('\t');
-    if (parts.length < 7) continue;
-    const domain = parts[0].toLowerCase();
-    if (!domain.includes('instagram.com')) continue;
-    const expires = Number(parts[4] || 0);
-    if (expires > 0 && expires < nowSec) continue;
-    const name = parts[5].trim();
-    const value = parts[6].trim();
-    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value) || seen.has(name)) {
-      continue;
-    }
-    seen.add(name);
-    pairs.push(`${name}=${value}`);
-  }
-  return pairs.join('; ');
-}
-
 function loadInstagramCookies(): ParsedCookieInfo {
   const rawB64 = process.env.IG_COOKIES_B64?.trim() || '';
   const rawHdr = process.env.IG_COOKIES?.trim() || '';
@@ -256,15 +211,17 @@ function loadInstagramCookies(): ParsedCookieInfo {
     raw: string,
     source: ParsedCookieInfo['source']
   ): ParsedCookieInfo => {
-    const decoded = maybeDecodeBase64Cookies(raw) || raw;
-    const netscape = parseNetscapeToHeader(decoded);
-    const header = (netscape || decoded.replace(/^cookie:\s*/i, '').trim()) || null;
-    const csrfMatch = header?.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    const parsed = parseCookiesInput(raw, ['instagram.com'], '.instagram.com', [
+      'sessionid',
+      'csrftoken',
+      'ds_user_id',
+    ]);
+    const csrfMatch = parsed.header?.match(/(?:^|;\s*)csrftoken=([^;]+)/);
     return {
-      header,
-      rawNetscape: netscape ? decoded : null,
+      header: parsed.header,
+      rawNetscape: parsed.rawNetscape,
       csrfToken: csrfMatch ? csrfMatch[1] : null,
-      source: header ? source : 'none',
+      source: parsed.header ? source : 'none',
     };
   };
 
@@ -727,42 +684,22 @@ async function downloadIgBuffer(
   expectedType: 'image' | 'video' | 'audio',
   maxBytes: number
 ): Promise<{ buffer: Buffer; mimetype: string }> {
-  if (!isAllowedIgMediaHost(url)) {
-    throw new Error('La URL de medios no pertenece a un CDN permitido de Instagram.');
-  }
   const accept =
     expectedType === 'video'
       ? 'video/mp4,video/*;q=0.9,*/*;q=0.8'
       : expectedType === 'audio'
       ? 'audio/*,*/*;q=0.8'
       : 'image/*,*/*;q=0.8';
-  const res = await fetch(url, {
-    redirect: 'follow',
+  const res = await downloadBufferChunked(url, {
+    maxBytes,
     headers: {
       'User-Agent': EMBED_BOT_UA,
       Accept: accept,
     },
-    signal: AbortSignal.timeout(expectedType === 'video' ? 45_000 : 25_000),
+    timeoutMs: expectedType === 'video' ? 75_000 : 25_000,
+    validateUrl: isAllowedIgMediaHost,
   });
-  if (!res.ok) {
-    throw new Error(
-      `HTTP ${res.status} descargando ${
-        expectedType === 'video' ? 'video' : expectedType === 'audio' ? 'audio' : 'imagen'
-      } de Instagram`
-    );
-  }
-  if (res.url && !isAllowedIgMediaHost(res.url)) {
-    throw new Error('Redirección fuera de los dominios CDN permitidos de Instagram.');
-  }
-  const contentLen = Number(res.headers.get('content-length') || 0);
-  if (contentLen > maxBytes) {
-    throw new Error(`El archivo supera el límite permitido (${Math.round(maxBytes / 1024 / 1024)} MB).`);
-  }
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.length === 0 || buffer.length > maxBytes) {
-    throw new Error('Archivo de Instagram vacío o demasiado grande.');
-  }
-  const rawCt = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const rawCt = res.contentType;
   const mimetype =
     expectedType === 'video'
       ? 'video/mp4'
@@ -773,7 +710,7 @@ async function downloadIgBuffer(
       : rawCt.startsWith('image/')
       ? rawCt
       : 'image/jpeg';
-  return { buffer, mimetype };
+  return { buffer: res.buffer, mimetype };
 }
 
 async function probeMediaInfo(filePath: string): Promise<{
