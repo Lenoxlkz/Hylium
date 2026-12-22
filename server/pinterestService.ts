@@ -138,21 +138,21 @@ function getPinterestCookies(): ParsedCookieInfo {
   const b64 = process.env.PIN_COOKIES_B64?.trim() || '';
   if (b64) {
     const header = parseCookieHeaderFromText(b64);
-    return { header, source: header ? 'PIN_COOKIES_B64' : 'none' };
+    if (header) return { header, source: 'PIN_COOKIES_B64' };
   }
   const raw = process.env.PIN_COOKIES?.trim() || '';
   if (raw) {
     const header = parseCookieHeaderFromText(raw);
-    return { header, source: header ? 'PIN_COOKIES' : 'none' };
+    if (header) return { header, source: 'PIN_COOKIES' };
   }
   const cookiePath = process.env.PIN_COOKIES_PATH?.trim() || '';
   if (cookiePath && fs.existsSync(cookiePath)) {
     try {
       const content = fs.readFileSync(cookiePath, 'utf8');
       const header = parseCookieHeaderFromText(content);
-      return { header, source: header ? 'PIN_COOKIES_PATH' : 'none' };
+      if (header) return { header, source: 'PIN_COOKIES_PATH' };
     } catch {
-      return { header: null, source: 'none' };
+      // Ignore unreadable file
     }
   }
   return { header: null, source: 'none' };

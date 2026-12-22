@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseCookiesInput } from './cookieUtils.js';
 import {
   createTempJobDir,
   removeTempJobDir,
@@ -216,23 +217,28 @@ function loadTikTokCookies(): ParsedCookieInfo {
     raw: string,
     source: 'TIKTOK_COOKIES_B64' | 'TIKTOK_COOKIES' | 'TIKTOK_COOKIES_PATH'
   ): ParsedCookieInfo => {
-    const decoded = maybeDecodeBase64Cookies(raw) || raw;
-    const netscape = parseNetscapeToHeader(decoded);
-    const header = (netscape || decoded.replace(/^cookie:\s*/i, '').trim()) || null;
+    const parsed = parseCookiesInput(raw, ['tiktok.com'], '.tiktok.com', ['sessionid', 'ttwid', 'msToken']);
     return {
-      header,
-      rawNetscape: netscape ? decoded : null,
-      source,
+      header: parsed.header,
+      rawNetscape: parsed.rawNetscape,
+      source: parsed.header ? source : 'none',
     };
   };
 
-  if (rawB64) return parseText(rawB64, 'TIKTOK_COOKIES_B64');
-  if (rawHdr) return parseText(rawHdr, 'TIKTOK_COOKIES');
+  if (rawB64) {
+    const res = parseText(rawB64, 'TIKTOK_COOKIES_B64');
+    if (res.header) return res;
+  }
+  if (rawHdr) {
+    const res = parseText(rawHdr, 'TIKTOK_COOKIES');
+    if (res.header) return res;
+  }
   if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
     const resolved = path.resolve(process.cwd(), rawPath);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
       try {
-        return parseText(fs.readFileSync(resolved, 'utf8'), 'TIKTOK_COOKIES_PATH');
+        const res = parseText(fs.readFileSync(resolved, 'utf8'), 'TIKTOK_COOKIES_PATH');
+        if (res.header) return res;
       } catch {
         // Ignore unreadable cookie file
       }

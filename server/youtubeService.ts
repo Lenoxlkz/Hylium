@@ -337,21 +337,20 @@ function loadYouTubeCookies(): ParsedCookieInfo {
   const rawB64Env = process.env.YT_COOKIES_B64?.trim() || '';
   const rawHeaderEnv = process.env.YT_COOKIES?.trim() || '';
   const rawPathEnv = process.env.YT_COOKIES_PATH?.trim() || '';
+  let fallbackDiagnostic: ParsedCookieInfo | null = null;
 
   if (rawB64Env) {
     const decoded = maybeDecodeBase64CookiePayload(rawB64Env);
-    if (decoded) {
-      return analyzeParsedCookie(decoded, 'YT_COOKIES_B64');
-    }
-    return analyzeParsedCookie(rawB64Env, 'YT_COOKIES_B64');
+    const parsed = analyzeParsedCookie(decoded || rawB64Env, 'YT_COOKIES_B64');
+    if (parsed.header) return parsed;
+    fallbackDiagnostic = fallbackDiagnostic || parsed;
   }
 
   if (rawHeaderEnv) {
     const decoded = maybeDecodeBase64CookiePayload(rawHeaderEnv);
-    if (decoded) {
-      return analyzeParsedCookie(decoded, 'YT_COOKIES');
-    }
-    return analyzeParsedCookie(rawHeaderEnv, 'YT_COOKIES');
+    const parsed = analyzeParsedCookie(decoded || rawHeaderEnv, 'YT_COOKIES');
+    if (parsed.header) return parsed;
+    fallbackDiagnostic = fallbackDiagnostic || parsed;
   }
 
   if (rawPathEnv) {
@@ -359,42 +358,45 @@ function loadYouTubeCookies(): ParsedCookieInfo {
     if (cookiesFile) {
       try {
         const content = fs.readFileSync(cookiesFile, 'utf8');
-        return analyzeParsedCookie(content, 'YT_COOKIES_PATH');
+        const parsed = analyzeParsedCookie(content, 'YT_COOKIES_PATH');
+        if (parsed.header) return parsed;
+        fallbackDiagnostic = fallbackDiagnostic || parsed;
       } catch {
-        return {
-          header: null,
-          rawNetscape: null,
-          source: 'YT_COOKIES_PATH',
-          looksLikeHashOnly: false,
-          hasSessionCookies: false,
-          hasSapisid: false,
-        };
+        // Ignore unreadable file
       }
-    }
-    // Fall back to analyzing raw text in case the user pasted cookies directly into YT_COOKIES_PATH
-    const decoded = maybeDecodeBase64CookiePayload(rawPathEnv);
-    if (decoded) {
-      return analyzeParsedCookie(decoded, 'YT_COOKIES_PATH');
-    }
-    if (
-      /^(?:SAPISID(?:1P|3P)?HASH)\b/i.test(rawPathEnv) ||
-      rawPathEnv.includes(';') ||
-      rawPathEnv.includes('\t') ||
-      rawPathEnv.startsWith('[') ||
-      rawPathEnv.startsWith('{')
-    ) {
-      return analyzeParsedCookie(rawPathEnv, 'YT_COOKIES_PATH');
+    } else {
+      // Fall back to analyzing raw text in case the user pasted cookies directly into YT_COOKIES_PATH
+      const decoded = maybeDecodeBase64CookiePayload(rawPathEnv);
+      if (decoded) {
+        const parsed = analyzeParsedCookie(decoded, 'YT_COOKIES_PATH');
+        if (parsed.header) return parsed;
+        fallbackDiagnostic = fallbackDiagnostic || parsed;
+      } else if (
+        /^(?:SAPISID(?:1P|3P)?HASH)\b/i.test(rawPathEnv) ||
+        rawPathEnv.includes(';') ||
+        rawPathEnv.includes('\t') ||
+        rawPathEnv.startsWith('[') ||
+        rawPathEnv.startsWith('{') ||
+        rawPathEnv.startsWith("'") ||
+        rawPathEnv.startsWith('"')
+      ) {
+        const parsed = analyzeParsedCookie(rawPathEnv, 'YT_COOKIES_PATH');
+        if (parsed.header) return parsed;
+        fallbackDiagnostic = fallbackDiagnostic || parsed;
+      }
     }
   }
 
-  return {
-    header: null,
-    rawNetscape: null,
-    source: 'none',
-    looksLikeHashOnly: false,
-    hasSessionCookies: false,
-    hasSapisid: false,
-  };
+  return (
+    fallbackDiagnostic || {
+      header: null,
+      rawNetscape: null,
+      source: 'none',
+      looksLikeHashOnly: false,
+      hasSessionCookies: false,
+      hasSapisid: false,
+    }
+  );
 }
 
 function writeTempNetscapeCookies(jobDir: string, cookieInfo: ParsedCookieInfo): string | null {

@@ -4,6 +4,7 @@ export interface ParsedCookiesResult {
   header: string | null;
   rawNetscape: string | null;
   format: CookiePayloadFormat;
+  count: number;
 }
 
 interface CookieRecord {
@@ -71,19 +72,66 @@ function recordsToNetscape(records: CookieRecord[], defaultDomain: string): stri
   return lines.length > 1 ? lines.join('\n') + '\n' : null;
 }
 
+function unwrapQuotedPayload(raw: string): string {
+  let out = raw.trim();
+  for (let i = 0; i < 2; i++) {
+    if (
+      (out.startsWith("'") && out.endsWith("'") && out.length >= 2) ||
+      (out.startsWith('"') && out.endsWith('"') && out.length >= 2)
+    ) {
+      if (out.startsWith('"')) {
+        try {
+          const unquoted = JSON.parse(out);
+          if (typeof unquoted === 'string') {
+            out = unquoted.trim();
+            continue;
+          }
+        } catch {
+          // Fall through to simple strip
+        }
+      }
+      out = out.slice(1, -1).trim();
+      continue;
+    }
+    break;
+  }
+  return out;
+}
+
 function tryParseJsonCookies(
   text: string,
   domainFilter: string[],
   defaultDomain: string
 ): ParsedCookiesResult | null {
-  const trimmed = text.trim();
+  let trimmed = unwrapQuotedPayload(text.trim());
   if (!trimmed.startsWith('[') && !trimmed.startsWith('{')) return null;
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    return null;
+    // Handle escaped JSON strings pasted from .env / hosting panels (e.g. [{\"name\":\"c_user\",...}])
+    if (trimmed.includes('\\"')) {
+      try {
+        parsed = JSON.parse(trimmed.replace(/\\"/g, '"'));
+      } catch {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+
+  // Handle double-encoded JSON string
+  if (typeof parsed === 'string') {
+    const inner = parsed.trim();
+    if (inner.startsWith('[') || inner.startsWith('{')) {
+      try {
+        parsed = JSON.parse(inner);
+      } catch {
+        return null;
+      }
+    }
   }
 
   const list = Array.isArray(parsed)
@@ -101,7 +149,12 @@ function tryParseJsonCookies(
     if (!entry || typeof entry !== 'object') continue;
     const rec = entry as Record<string, unknown>;
     const name = typeof rec.name === 'string' ? rec.name.trim() : '';
-    const value = typeof rec.value === 'string' ? rec.value.trim() : '';
+    const value =
+      typeof rec.value === 'string'
+        ? rec.value.trim()
+        : typeof rec.value === 'number' || typeof rec.value === 'boolean'
+          ? String(rec.value)
+          : '';
     if (!name || !value || COOKIE_NAME_INVALID_RE.test(name) || HEADER_INVALID_RE.test(value)) {
       continue;
     }
@@ -110,7 +163,7 @@ function tryParseJsonCookies(
     if (rawDomain && !matchesDomain(rawDomain, domainFilter)) {
       continue;
     }
-    const expiresSec = normalizeExpiryToSeconds(rec.expirationDate ?? rec.expires);
+    const expiresSec = normalizeExpiryToSeconds(rec.expirationDate ?? rec.expires ?? rec.expiry);
     if (expiresSec > 0 && expiresSec < nowSec) {
       continue;
     }
@@ -126,13 +179,14 @@ function tryParseJsonCookies(
   }
 
   if (records.length === 0) {
-    return { header: null, rawNetscape: null, format: 'json' };
+    return { header: null, rawNetscape: null, format: 'json', count: 0 };
   }
 
   return {
     header: recordsToHeader(records),
     rawNetscape: recordsToNetscape(records, defaultDomain),
     format: 'json',
+    count: records.length,
   };
 }
 
@@ -184,6 +238,7 @@ function tryParseNetscapeCookies(
     header: recordsToHeader(records),
     rawNetscape: ['# Netscape HTTP Cookie File', ...keptLines].join('\n') + '\n',
     format: 'netscape',
+    count: records.length,
   };
 }
 
@@ -221,9 +276,9 @@ export function parseCookiesInput(
   defaultDomain: string,
   base64Hints: string[] = []
 ): ParsedCookiesResult {
-  const initial = normalizeEscapedNewlines(raw);
+  const initial = unwrapQuotedPayload(normalizeEscapedNewlines(raw));
   if (!initial) {
-    return { header: null, rawNetscape: null, format: 'none' };
+    return { header: null, rawNetscape: null, format: 'none', count: 0 };
   }
 
   const decoded = maybeDecodeBase64Payload(initial, [...domainFilter, ...base64Hints]) || initial;
@@ -234,14 +289,14 @@ export function parseCookiesInput(
   const netscapeParsed = tryParseNetscapeCookies(decoded, domainFilter);
   if (netscapeParsed) return netscapeParsed;
 
-  const cleanedHeader = decoded.replace(/^cookie:\s*/i, '').trim();
+  const cleanedHeader = unwrapQuotedPayload(decoded).replace(/^cookie:\s*/i, '').trim();
   if (!cleanedHeader || !cleanedHeader.includes('=')) {
-    return { header: null, rawNetscape: null, format: 'none' };
+    return { header: null, rawNetscape: null, format: 'none', count: 0 };
   }
 
   // Reject unparsed JSON fragments so they are never sent as literal Cookie headers
   if (cleanedHeader.startsWith('[') || cleanedHeader.startsWith('{')) {
-    return { header: null, rawNetscape: null, format: 'none' };
+    return { header: null, rawNetscape: null, format: 'none', count: 0 };
   }
 
   const validPairs: string[] = [];
@@ -262,5 +317,6 @@ export function parseCookiesInput(
     header: validPairs.length > 0 ? validPairs.join('; ') : null,
     rawNetscape: null,
     format: validPairs.length > 0 ? 'header' : 'none',
+    count: validPairs.length,
   };
 }

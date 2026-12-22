@@ -109,6 +109,10 @@ interface ParsedCookieInfo {
   rawNetscape: string | null;
   header: string | null;
   source: 'FB_COOKIES_B64' | 'FB_COOKIES' | 'FB_COOKIES_PATH' | 'none';
+  format: 'netscape' | 'json' | 'header' | 'none';
+  count: number;
+  hasAuth: boolean;
+  configuredVar?: string;
 }
 
 async function checkBinary(cmd: string, arg: string = '-version'): Promise<boolean> {
@@ -218,6 +222,13 @@ function extractPostIdFromUrl(urlStr: string): string | undefined {
   return undefined;
 }
 
+function formatFbCookieDiag(info: ParsedCookieInfo): string {
+  if (info.source === 'none') {
+    return info.configuredVar ? `none(invalid:${info.configuredVar},${info.format})` : 'none';
+  }
+  return `${info.source}(${info.format},${info.count},auth=${info.hasAuth})`;
+}
+
 function loadFacebookCookies(): ParsedCookieInfo {
   const rawB64 = process.env.FB_COOKIES_B64?.trim() || '';
   const rawHdr = process.env.FB_COOKIES?.trim() || '';
@@ -225,26 +236,52 @@ function loadFacebookCookies(): ParsedCookieInfo {
 
   const parseText = (raw: string, source: ParsedCookieInfo['source']): ParsedCookieInfo => {
     const parsed = parseCookiesInput(raw, ['facebook.com'], '.facebook.com', ['c_user', 'xs', 'datr']);
+    const header = parsed.header;
+    const hasAuth = Boolean(header && /(?:^|;\s*)c_user=/.test(header) && /(?:^|;\s*)xs=/.test(header));
     return {
-      header: parsed.header,
+      header,
       rawNetscape: parsed.rawNetscape,
-      source: parsed.header ? source : 'none',
+      source: header ? source : 'none',
+      format: parsed.format,
+      count: parsed.count,
+      hasAuth,
+      configuredVar: header ? undefined : source,
     };
   };
 
-  if (rawB64) return parseText(rawB64, 'FB_COOKIES_B64');
-  if (rawHdr) return parseText(rawHdr, 'FB_COOKIES');
+  let firstInvalid: ParsedCookieInfo | null = null;
+  if (rawB64) {
+    const res = parseText(rawB64, 'FB_COOKIES_B64');
+    if (res.header) return res;
+    firstInvalid = firstInvalid || res;
+  }
+  if (rawHdr) {
+    const res = parseText(rawHdr, 'FB_COOKIES');
+    if (res.header) return res;
+    firstInvalid = firstInvalid || res;
+  }
   if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
     const resolved = path.resolve(process.cwd(), rawPath);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
       try {
-        return parseText(fs.readFileSync(resolved, 'utf8'), 'FB_COOKIES_PATH');
+        const res = parseText(fs.readFileSync(resolved, 'utf8'), 'FB_COOKIES_PATH');
+        if (res.header) return res;
+        firstInvalid = firstInvalid || res;
       } catch {
         // Ignore unreadable file
       }
     }
   }
-  return { header: null, rawNetscape: null, source: 'none' };
+  return (
+    firstInvalid || {
+      header: null,
+      rawNetscape: null,
+      source: 'none',
+      format: 'none',
+      count: 0,
+      hasAuth: false,
+    }
+  );
 }
 
 function writeTempFbCookies(jobDir: string, info: ParsedCookieInfo): string | null {
@@ -345,8 +382,15 @@ async function fetchFacebookPageWithRedirects(
       }
       const nextParsed = new URL(nextUrl);
       if (/^\/login/i.test(nextParsed.pathname) || /^\/checkpoint/i.test(nextParsed.pathname)) {
+        if (cookies.header) {
+          throw new Error(
+            `Facebook redirigió a inicio de sesión/verificación aun usando ${formatFbCookieDiag(cookies)}. Las cookies podrían estar vencidas o incompletas (se requieren c_user y xs vigentes).`
+          );
+        }
         throw new Error(
-          'Facebook requiere iniciar sesión para ver esta publicación. Configura FB_COOKIES_B64 para descargarla.'
+          cookies.configuredVar
+            ? `Facebook requiere sesión y ${cookies.configuredVar} no se pudo leer (${cookies.format}). Reexporta las cookies de facebook.com en formato JSON o Netscape.`
+            : 'Facebook requiere iniciar sesión para ver esta publicación. Configura FB_COOKIES o FB_COOKIES_B64 para descargarla.'
         );
       }
       current = nextUrl;
@@ -574,6 +618,59 @@ function extractMediaItemsFromStoryNode(storyNode: any): {
   return { items, musicUrl, musicFallbackUrl, audioDiag };
 }
 
+function extractVideoUrlsFromObj(vidObj: any): {
+  hdUrl?: string;
+  sdUrl?: string;
+  bestUrl?: string;
+} {
+  const lf = vidObj?.videoDeliveryLegacyFields || vidObj;
+  const progUrls: any[] =
+    vidObj?.videoDeliveryResponseFragment?.videoDeliveryResponseResult?.progressive_urls || [];
+  const hdProg = progUrls.find(
+    (p) => String(p?.metadata?.quality || '').toUpperCase() === 'HD'
+  )?.progressive_url;
+  const sdProg = progUrls.find(
+    (p) => String(p?.metadata?.quality || '').toUpperCase() === 'SD'
+  )?.progressive_url;
+  const anyProg = progUrls[0]?.progressive_url;
+
+  const hdUrl =
+    normalizeFbMediaUrl(lf?.browser_native_hd_url) ||
+    normalizeFbMediaUrl(lf?.playable_url_quality_hd) ||
+    normalizeFbMediaUrl(hdProg);
+  const sdUrl =
+    normalizeFbMediaUrl(lf?.browser_native_sd_url) ||
+    normalizeFbMediaUrl(lf?.playable_url) ||
+    normalizeFbMediaUrl(sdProg) ||
+    normalizeFbMediaUrl(anyProg);
+  return { hdUrl, sdUrl, bestUrl: hdUrl || sdUrl };
+}
+
+function unescapeJsonUrlLiteral(raw: string): string {
+  return raw
+    .replace(/\\\//g, '/')
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+function extractRawFbVideoUrlsFromHtml(html: string): { hdUrl?: string; sdUrl?: string } {
+  const pickFirst = (keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const re = new RegExp(`"${key}"\\s*:\\s*"(https?:\\\\?/\\\\?/[^"]+)"`, 'gi');
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(html)) !== null) {
+        const candidate = normalizeFbMediaUrl(unescapeJsonUrlLiteral(m[1]));
+        if (candidate && (candidate.includes('.mp4') || candidate.includes('video'))) {
+          return candidate;
+        }
+      }
+    }
+    return undefined;
+  };
+  const hdUrl = pickFirst(['browser_native_hd_url', 'playable_url_quality_hd']);
+  const sdUrl = pickFirst(['browser_native_sd_url', 'playable_url', 'progressive_url']);
+  return { hdUrl, sdUrl };
+}
+
 function findTargetReelContext(json: any, targetId?: string): any | null {
   let fallback: any | null = null;
   const walk = (node: any, depth = 0): any | null => {
@@ -585,8 +682,9 @@ function findTargetReelContext(json: any, targetId?: string): any | null {
       }
       return null;
     }
-    if (node.short_form_video_context?.playback_video?.videoDeliveryLegacyFields) {
-      const pvId = String(node.short_form_video_context.playback_video.id || node.video?.id || '');
+    const pv = node.short_form_video_context?.playback_video;
+    if (pv && extractVideoUrlsFromObj(pv).bestUrl) {
+      const pvId = String(pv.id || node.video?.id || '');
       if (targetId && pvId === targetId) return node;
       if (!fallback) fallback = node;
     }
@@ -640,12 +738,9 @@ function findTargetVideoObject(json: any, targetId?: string): any | null {
       }
       return null;
     }
-    const lf = node.videoDeliveryLegacyFields;
-    if (
-      lf &&
-      (normalizeFbMediaUrl(lf.browser_native_hd_url) || normalizeFbMediaUrl(lf.browser_native_sd_url))
-    ) {
-      const vidId = String(node.id || lf.id || '');
+    const urls = extractVideoUrlsFromObj(node);
+    if (urls.bestUrl) {
+      const vidId = String(node.id || node.videoDeliveryLegacyFields?.id || '');
       if (targetId && vidId === targetId) return node;
       if (!fallback) fallback = node;
     }
@@ -680,7 +775,15 @@ async function resolveFacebookPost(
   let fallbackStory: any | null = null;
   while ((m = scriptRe.exec(html)) !== null) {
     const raw = m[1];
-    if (!raw.includes('videoDeliveryLegacyFields') && !raw.includes('post_id')) continue;
+    if (
+      !raw.includes('videoDeliveryLegacyFields') &&
+      !raw.includes('videoDeliveryResponseFragment') &&
+      !raw.includes('playable_url') &&
+      !raw.includes('browser_native_') &&
+      !raw.includes('post_id')
+    ) {
+      continue;
+    }
     let parsed: any;
     try {
       parsed = JSON.parse(raw);
@@ -692,10 +795,7 @@ async function resolveFacebookPost(
       const reelStory = findTargetReelContext(parsed, targetId);
       if (reelStory) {
         const pv = reelStory.short_form_video_context?.playback_video;
-        const lf = pv?.videoDeliveryLegacyFields;
-        const hdUrl = normalizeFbMediaUrl(lf?.browser_native_hd_url);
-        const sdUrl = normalizeFbMediaUrl(lf?.browser_native_sd_url);
-        const bestUrl = hdUrl || sdUrl;
+        const { hdUrl, sdUrl, bestUrl } = extractVideoUrlsFromObj(pv);
         if (bestUrl) {
           const author =
             reelStory.short_form_video_context?.video_owner?.name ||
@@ -772,11 +872,18 @@ async function resolveFacebookPost(
     }
   }
 
-  // Pass 2: Standard /watch/ or /videos/ page with videoDeliveryLegacyFields
+  // Pass 2: Standard /watch/ or /videos/ page with legacy, progressive, or playable video URLs
   scriptRe.lastIndex = 0;
   while ((m = scriptRe.exec(html)) !== null) {
     const raw = m[1];
-    if (!raw.includes('videoDeliveryLegacyFields')) continue;
+    if (
+      !raw.includes('videoDeliveryLegacyFields') &&
+      !raw.includes('videoDeliveryResponseFragment') &&
+      !raw.includes('playable_url') &&
+      !raw.includes('browser_native_')
+    ) {
+      continue;
+    }
     let parsed: any;
     try {
       parsed = JSON.parse(raw);
@@ -785,10 +892,7 @@ async function resolveFacebookPost(
     }
     const vidObj = findTargetVideoObject(parsed, targetId);
     if (vidObj) {
-      const lf = vidObj.videoDeliveryLegacyFields;
-      const hdUrl = normalizeFbMediaUrl(lf?.browser_native_hd_url);
-      const sdUrl = normalizeFbMediaUrl(lf?.browser_native_sd_url);
-      const bestUrl = hdUrl || sdUrl;
+      const { hdUrl, sdUrl, bestUrl } = extractVideoUrlsFromObj(vidObj);
       if (bestUrl) {
         const durRaw = Number(vidObj.length_in_second || 0);
         const durationSeconds = durRaw > 0 ? Math.round(durRaw) : 0;
@@ -848,6 +952,39 @@ async function resolveFacebookPost(
     }
   }
 
+  // Pass 3b: Raw JSON-escaped video URL scan (catches authenticated SSR payloads without legacy wrappers)
+  const rawVideos = extractRawFbVideoUrlsFromHtml(html);
+  const rawBestVideo = rawVideos.hdUrl || rawVideos.sdUrl;
+  if (rawBestVideo) {
+    return {
+      meta: {
+        url: finalUrl,
+        postId: targetId || 'video',
+        title: buildFbTitle(ogDesc || ogTitle, 0, 1),
+        author: ogTitle || 'Facebook',
+        photosCount: 0,
+        videosCount: 1,
+        itemsCount: 1,
+        durationSeconds: 0,
+      },
+      items: [
+        {
+          id: targetId || 'raw-video',
+          type: 'video',
+          url: rawBestVideo,
+          fallbackUrl:
+            rawVideos.hdUrl && rawVideos.sdUrl && rawVideos.hdUrl !== rawVideos.sdUrl
+              ? rawVideos.sdUrl
+              : undefined,
+          width: 0,
+          height: 0,
+          durationSeconds: 0,
+        },
+      ],
+      engine: 'fb-ssr',
+    };
+  }
+
   // Pass 4: Single-photo OpenGraph fallback
   if (ogImage) {
     return {
@@ -862,13 +999,32 @@ async function resolveFacebookPost(
         durationSeconds: 0,
       },
       items: [{ id: targetId || 'og-photo', type: 'image', url: ogImage, width: 0, height: 0, durationSeconds: 0 }],
-      audioDiag: `engine=fb-og htmlLen=${html.length} mode=${fetchMode} hasNodeV2=${html.includes('node_v2')} hasAudioUrl=${html.includes('audio_url')} hasPostMusic=${html.includes('post_level_music_info')} targetId=${targetId || 'none'} cookies=${cookies.source}`,
+      audioDiag: `engine=fb-og htmlLen=${html.length} mode=${fetchMode} hasNodeV2=${html.includes('node_v2')} hasAudioUrl=${html.includes('audio_url')} hasPostMusic=${html.includes('post_level_music_info')} targetId=${targetId || 'none'} cookies=${formatFbCookieDiag(cookies)}`,
       engine: 'fb-og',
     };
   }
 
+  const isLoginWall =
+    html.includes('login_form') ||
+    html.includes('"__isActor":"LoggedOut"') ||
+    /action="\/login/i.test(html);
+  console.warn(
+    `[Facebook] sin media en HTML mode=${fetchMode} cookies=${formatFbCookieDiag(cookies)} htmlLen=${html.length} loginWall=${isLoginWall} hasLegacy=${html.includes('videoDeliveryLegacyFields')} hasProg=${html.includes('progressive_urls')} hasPlayable=${html.includes('playable_url')} targetId=${targetId || 'none'}`
+  );
+
+  if (cookies.header) {
+    throw new Error(
+      `No se pudo extraer el video de Facebook aun cargando ${formatFbCookieDiag(cookies)}` +
+        (isLoginWall ? ' (Facebook devolvió pantalla de login; las cookies pueden estar vencidas o faltar c_user/xs).' : ' (el enlace puede requerir yt-dlp o cookies vigentes).')
+    );
+  }
+  if (cookies.configuredVar) {
+    throw new Error(
+      `No se pudo leer ${cookies.configuredVar} (formato detectado: ${cookies.format}). Reexporta las cookies de facebook.com en JSON o Netscape.`
+    );
+  }
   throw new Error(
-    'No se pudo extraer el contenido público de Facebook. Si la publicación es privada o requiere sesión, configura FB_COOKIES_B64.'
+    'No se pudo extraer el contenido público de Facebook. Si la publicación es privada o requiere sesión, configura FB_COOKIES o FB_COOKIES_B64.'
   );
 }
 
@@ -1028,21 +1184,27 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
   let resolved: ResolvedFBPost | null = null;
   let lastError = 'No se pudo obtener la publicación de Facebook.';
 
-  try {
-    resolved = await resolveFacebookPost(target.url, 'curl');
-    if (resolved.engine === 'fb-og') {
-      try {
-        const chromeResolved = await resolveFacebookPost(target.url, 'chrome');
-        if (chromeResolved.engine === 'fb-ssr' && chromeResolved.items.length >= resolved.items.length) {
-          resolved = chromeResolved;
-        }
-      } catch {
-        // Keep fb-og fallback
+  const cookiesState = loadFacebookCookies();
+  const modeOrder: Array<'curl' | 'chrome'> = cookiesState.header
+    ? ['chrome', 'curl']
+    : ['curl', 'chrome'];
+
+  for (const mode of modeOrder) {
+    try {
+      const candidate = await resolveFacebookPost(target.url, mode);
+      if (!resolved || (resolved.engine === 'fb-og' && candidate.engine === 'fb-ssr')) {
+        resolved = candidate;
       }
+      if (resolved.engine === 'fb-ssr' && resolved.items.length > 0) {
+        break;
+      }
+    } catch (err: any) {
+      lastError = err?.message || lastError;
+      console.warn(
+        `[Facebook] resolve (${mode}, cookies=${formatFbCookieDiag(cookiesState)}) fallo:`,
+        lastError
+      );
     }
-  } catch (err: any) {
-    lastError = err?.message || lastError;
-    console.warn('[Facebook] resolve fallo:', lastError);
   }
 
   if (resolved) {
@@ -1298,18 +1460,36 @@ export async function downloadFacebookVoiceNote(rawInput: string): Promise<Downl
     let lastError = 'No se pudo obtener una pista de audio en esta publicación de Facebook.';
 
     try {
-      let resolved = await resolveFacebookPost(target.url, 'curl');
-      if (!resolved.musicUrl && !resolved.items.some((x) => x.type === 'video')) {
+      const fbCookies = loadFacebookCookies();
+      const order: Array<'curl' | 'chrome'> = fbCookies.header
+        ? ['chrome', 'curl']
+        : ['curl', 'chrome'];
+      let resolved: ResolvedFBPost | null = null;
+      let lastResolveErr = '';
+
+      for (const mode of order) {
         try {
-          const chromeResolved = await resolveFacebookPost(target.url, 'chrome');
-          if (chromeResolved.musicUrl || chromeResolved.items.some((x) => x.type === 'video')) {
-            resolved = chromeResolved;
+          const candidate = await resolveFacebookPost(target.url, mode);
+          if (!resolved) {
+            resolved = candidate;
+          } else if (candidate.musicUrl || candidate.items.some((x) => x.type === 'video')) {
+            resolved = candidate;
           } else {
-            resolved.audioDiag = `${resolved.audioDiag || ''} | chrome: ${chromeResolved.audioDiag || 'none'}`;
+            resolved.audioDiag = `${resolved.audioDiag || ''} | ${mode}: ${candidate.audioDiag || 'none'}`;
           }
-        } catch (chromeErr: any) {
-          console.warn('[Facebook] reintento chrome para audio fallo:', chromeErr?.message || chromeErr);
+          if (resolved.musicUrl || resolved.items.some((x) => x.type === 'video')) {
+            break;
+          }
+        } catch (modeErr: any) {
+          lastResolveErr = modeErr?.message || String(modeErr);
+          console.warn(
+            `[Facebook] resolve audio (${mode}, cookies=${formatFbCookieDiag(fbCookies)}) fallo:`,
+            lastResolveErr
+          );
         }
+      }
+      if (!resolved) {
+        throw new Error(lastResolveErr || lastError);
       }
 
       meta = resolved.meta;
@@ -1319,10 +1499,12 @@ export async function downloadFacebookVoiceNote(rawInput: string): Promise<Downl
       const fallbackUrl = resolved.musicUrl ? resolved.musicFallbackUrl : firstVideo?.fallbackUrl;
       if (!sourceUrl) {
         console.warn(
-          `[Facebook] sin pista de audio en post=${meta.postId} items=${resolved.items.length} ${resolved.audioDiag || ''}`
+          `[Facebook] sin pista de audio en post=${meta.postId} items=${resolved.items.length} cookies=${formatFbCookieDiag(fbCookies)} ${resolved.audioDiag || ''}`
         );
         throw new Error(
-          'Facebook no expuso la pista de audio en la vista pública de esta publicación. Si tiene música de fondo, configura FB_COOKIES_B64.'
+          fbCookies.header
+            ? `Facebook no expuso la pista de audio aun usando ${formatFbCookieDiag(fbCookies)}.`
+            : 'Facebook no expuso la pista de audio en la vista pública de esta publicación. Si tiene música de fondo, configura FB_COOKIES o FB_COOKIES_B64.'
         );
       }
       if (firstVideo && firstVideo.durationSeconds > MAX_AUDIO_SECONDS && !resolved.musicUrl) {

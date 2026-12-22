@@ -238,13 +238,20 @@ function loadInstagramCookies(): ParsedCookieInfo {
     };
   };
 
-  if (rawB64) return parseText(rawB64, 'IG_COOKIES_B64');
-  if (rawHdr) return parseText(rawHdr, 'IG_COOKIES');
+  if (rawB64) {
+    const res = parseText(rawB64, 'IG_COOKIES_B64');
+    if (res.header) return res;
+  }
+  if (rawHdr) {
+    const res = parseText(rawHdr, 'IG_COOKIES');
+    if (res.header) return res;
+  }
   if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
     const resolved = path.resolve(process.cwd(), rawPath);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
       try {
-        return parseText(fs.readFileSync(resolved, 'utf8'), 'IG_COOKIES_PATH');
+        const res = parseText(fs.readFileSync(resolved, 'utf8'), 'IG_COOKIES_PATH');
+        if (res.header) return res;
       } catch {
         // Ignore unreadable file
       }

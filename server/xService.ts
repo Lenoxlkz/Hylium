@@ -114,6 +114,11 @@ interface ResolvedXPost {
 interface ParsedCookieInfo {
   rawNetscape: string | null;
   header: string | null;
+  source: 'X_COOKIES_B64' | 'X_COOKIES' | 'X_COOKIES_PATH' | 'none';
+  format: 'netscape' | 'json' | 'header' | 'none';
+  count: number;
+  hasAuth: boolean;
+  configuredVar?: string;
 }
 
 async function checkBinary(cmd: string, arg: string = '-version'): Promise<boolean> {
@@ -190,29 +195,66 @@ function isAllowedXMediaHost(urlStr: string): boolean {
   }
 }
 
+function formatXCookieDiag(info: ParsedCookieInfo): string {
+  if (!info.header) {
+    return info.configuredVar ? `none(invalid:${info.configuredVar},${info.format})` : 'none';
+  }
+  return `${info.source}(${info.format},${info.count},auth=${info.hasAuth})`;
+}
+
 function loadXCookies(): ParsedCookieInfo {
   const rawB64 = process.env.X_COOKIES_B64?.trim() || '';
   const rawHdr = process.env.X_COOKIES?.trim() || '';
   const rawPath = process.env.X_COOKIES_PATH?.trim() || '';
 
-  const parseText = (raw: string): ParsedCookieInfo => {
+  const parseText = (raw: string, source: ParsedCookieInfo['source']): ParsedCookieInfo => {
     const parsed = parseCookiesInput(raw, ['x.com', 'twitter.com'], '.x.com', ['auth_token', 'ct0']);
-    return { header: parsed.header, rawNetscape: parsed.rawNetscape };
+    const header = parsed.header;
+    const hasAuth = Boolean(header && /(?:^|;\s*)auth_token=/.test(header));
+    return {
+      header,
+      rawNetscape: parsed.rawNetscape,
+      source: header ? source : 'none',
+      format: parsed.format,
+      count: parsed.count,
+      hasAuth,
+      configuredVar: header ? undefined : source,
+    };
   };
 
-  if (rawB64) return parseText(rawB64);
-  if (rawHdr) return parseText(rawHdr);
+  let firstInvalid: ParsedCookieInfo | null = null;
+  if (rawB64) {
+    const res = parseText(rawB64, 'X_COOKIES_B64');
+    if (res.header) return res;
+    firstInvalid = firstInvalid || res;
+  }
+  if (rawHdr) {
+    const res = parseText(rawHdr, 'X_COOKIES');
+    if (res.header) return res;
+    firstInvalid = firstInvalid || res;
+  }
   if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
     const resolved = path.resolve(process.cwd(), rawPath);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
       try {
-        return parseText(fs.readFileSync(resolved, 'utf8'));
+        const res = parseText(fs.readFileSync(resolved, 'utf8'), 'X_COOKIES_PATH');
+        if (res.header) return res;
+        firstInvalid = firstInvalid || res;
       } catch {
         // Ignore unreadable file
       }
     }
   }
-  return { header: null, rawNetscape: null };
+  return (
+    firstInvalid || {
+      header: null,
+      rawNetscape: null,
+      source: 'none',
+      format: 'none',
+      count: 0,
+      hasAuth: false,
+    }
+  );
 }
 
 function writeTempXCookies(jobDir: string, info: ParsedCookieInfo): string | null {
@@ -325,21 +367,29 @@ function buildXTitle(rawText: string | undefined, photosCount: number, videosCou
   return 'Publicación de X';
 }
 
+async function fetchFxTwitterJson(username: string, statusId: string): Promise<Response> {
+  return fetch(`https://api.fxtwitter.com/${username}/status/${statusId}`, {
+    headers: { 'User-Agent': API_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(12_000),
+  });
+}
+
 async function resolveViaFxTwitter(
   canonicalUrl: string,
   username: string,
   statusId: string
 ): Promise<ResolvedXPost> {
-  const res = await fetch(`https://api.fxtwitter.com/${username}/status/${statusId}`, {
-    headers: { 'User-Agent': API_UA, Accept: 'application/json' },
-    signal: AbortSignal.timeout(12_000),
-  });
+  let res = await fetchFxTwitterJson(username, statusId);
+  // Retry with generic /i/status/<id> on 404 (handles renamed/wrong @username in shared links)
+  if (res.status === 404 && username !== 'i') {
+    res = await fetchFxTwitterJson('i', statusId);
+  }
   if (!res.ok) {
     if (res.status === 404) {
-      throw new Error('La publicación de X no existe o fue eliminada.');
+      throw new Error('fxtwitter respondió HTTP 404 (no disponible en fxtwitter)');
     }
     if (res.status === 401 || res.status === 403) {
-      throw new Error('La publicación de X es privada o requiere sesión (X_COOKIES_B64).');
+      throw new Error(`fxtwitter respondió HTTP ${res.status} (puede requerir sesión en yt-dlp)`);
     }
     throw new Error(`fxtwitter respondió HTTP ${res.status}`);
   }
@@ -489,8 +539,20 @@ async function resolveXPost(rawInput: string): Promise<ResolvedXPost> {
   try {
     return await resolveViaFxTwitter(url, username, statusId);
   } catch (fxErr: any) {
-    console.warn('[X] fxtwitter fallo -> vxtwitter:', fxErr?.message || fxErr);
-    return await resolveViaVxTwitter(url, username, statusId);
+    const fxMsg = fxErr?.message || String(fxErr);
+    try {
+      const vxResult = await resolveViaVxTwitter(url, username, statusId);
+      console.log(`[X] fxtwitter sin resultado (${fxMsg}) -> resuelto con vxtwitter`);
+      return vxResult;
+    } catch (vxErr: any) {
+      const vxMsg = vxErr?.message || String(vxErr);
+      console.warn(
+        `[X] fxtwitter y vxtwitter fallaron (fx: ${fxMsg} | vx: ${vxMsg} | cookies=${formatXCookieDiag(loadXCookies())})`
+      );
+      throw new Error(
+        `No se pudo obtener la publicación de X desde fxtwitter/vxtwitter (puede ser privada, restringida o eliminada).`
+      );
+    }
   }
 }
 

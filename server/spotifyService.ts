@@ -90,23 +90,18 @@ function readRawSpotifyCookies(): {
 } {
   const b64 = process.env.SP_COOKIES_B64?.trim() || '';
   if (b64) {
-    let decoded = b64;
-    try {
-      const candidate = Buffer.from(b64, 'base64').toString('utf8');
-      if (candidate.includes('spotify') || candidate.includes('sp_dc') || candidate.includes('=')) {
-        decoded = candidate;
-      }
-    } catch {
-      // Fallback to raw text parse
+    const parsed = parseSpotifyCookieHeader(b64);
+    if (parsed.header) {
+      return { header: parsed.header, source: 'SP_COOKIES_B64', hasSpDc: parsed.hasSpDc };
     }
-    const parsed = parseSpotifyCookieHeader(decoded);
-    return { header: parsed.header, source: 'SP_COOKIES_B64', hasSpDc: parsed.hasSpDc };
   }
 
   const raw = process.env.SP_COOKIES?.trim() || '';
   if (raw) {
     const parsed = parseSpotifyCookieHeader(raw);
-    return { header: parsed.header, source: 'SP_COOKIES', hasSpDc: parsed.hasSpDc };
+    if (parsed.header) {
+      return { header: parsed.header, source: 'SP_COOKIES', hasSpDc: parsed.hasSpDc };
+    }
   }
 
   const cookiePath = process.env.SP_COOKIES_PATH?.trim() || '';
@@ -114,9 +109,11 @@ function readRawSpotifyCookies(): {
     try {
       const content = fs.readFileSync(cookiePath, 'utf8');
       const parsed = parseSpotifyCookieHeader(content);
-      return { header: parsed.header, source: 'SP_COOKIES_PATH', hasSpDc: parsed.hasSpDc };
+      if (parsed.header) {
+        return { header: parsed.header, source: 'SP_COOKIES_PATH', hasSpDc: parsed.hasSpDc };
+      }
     } catch {
-      return { header: null, source: 'none', hasSpDc: false };
+      // Ignore unreadable file
     }
   }
 
