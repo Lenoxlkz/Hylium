@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseCookiesInput } from './cookieUtils.js';
+import { parseCookiesInput, readCookieFileSafe } from './cookieUtils.js';
 import {
   createTempJobDir,
   removeTempJobDir,
@@ -146,13 +146,11 @@ function getPinterestCookies(): ParsedCookieInfo {
     if (header) return { header, source: 'PIN_COOKIES' };
   }
   const cookiePath = process.env.PIN_COOKIES_PATH?.trim() || '';
-  if (cookiePath && fs.existsSync(cookiePath)) {
-    try {
-      const content = fs.readFileSync(cookiePath, 'utf8');
+  if (cookiePath) {
+    const content = readCookieFileSafe(cookiePath);
+    if (content) {
       const header = parseCookieHeaderFromText(content);
       if (header) return { header, source: 'PIN_COOKIES_PATH' };
-    } catch {
-      // Ignore unreadable file
     }
   }
   return { header: null, source: 'none' };

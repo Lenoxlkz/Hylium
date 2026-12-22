@@ -1,5 +1,4 @@
-import fs from 'node:fs';
-import { parseCookiesInput } from './cookieUtils.js';
+import { parseCookiesInput, readCookieFileSafe } from './cookieUtils.js';
 import {
   searchYouTube,
   downloadYouTubeVoiceNote,
@@ -105,15 +104,13 @@ function readRawSpotifyCookies(): {
   }
 
   const cookiePath = process.env.SP_COOKIES_PATH?.trim() || '';
-  if (cookiePath && fs.existsSync(cookiePath)) {
-    try {
-      const content = fs.readFileSync(cookiePath, 'utf8');
+  if (cookiePath) {
+    const content = readCookieFileSafe(cookiePath);
+    if (content) {
       const parsed = parseSpotifyCookieHeader(content);
       if (parsed.header) {
         return { header: parsed.header, source: 'SP_COOKIES_PATH', hasSpDc: parsed.hasSpDc };
       }
-    } catch {
-      // Ignore unreadable file
     }
   }
 
@@ -168,6 +165,7 @@ async function getSpotifySessionToken(): Promise<string | null> {
     const res = await fetch(
       'https://open.spotify.com/get_access_token?reason=transport&productType=web_player',
       {
+        redirect: 'manual',
         headers: {
           'User-Agent': BROWSER_UA,
           Accept: 'application/json',
@@ -177,11 +175,22 @@ async function getSpotifySessionToken(): Promise<string | null> {
         signal: AbortSignal.timeout(10_000),
       }
     );
+    if (res.status >= 300 && res.status < 400) {
+      console.warn(`[Spotify] cookies rechazadas con redirección (HTTP ${res.status}, cookies=${raw.source}); usando respaldo público.`);
+      return null;
+    }
     if (!res.ok) {
       console.warn(`[Spotify] token de sesión no disponible (HTTP ${res.status}, cookies=${raw.source}); usando respaldo público.`);
       return null;
     }
-    const json: any = await res.json();
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawBody = await res.text();
+    const trimmedBody = rawBody.trimStart();
+    if (!trimmedBody || trimmedBody.startsWith('<') || (contentType && !contentType.includes('json'))) {
+      console.warn(`[Spotify] respuesta inesperada no JSON (cookies=${raw.source}); usando respaldo público.`);
+      return null;
+    }
+    const json: any = JSON.parse(rawBody);
     if (!json?.accessToken || json?.isAnonymous === true) {
       return null;
     }

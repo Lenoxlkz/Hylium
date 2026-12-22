@@ -6,7 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import yts from 'yt-search';
 import { Innertube, ClientType, Platform } from 'youtubei.js';
-import { parseCookiesInput } from './cookieUtils.js';
+import { parseCookiesInput, readCookieFileSafe } from './cookieUtils.js';
 import {
   createTempJobDir,
   removeTempJobDir,
@@ -197,11 +197,16 @@ function getYtDlpBinary(): string {
 function getValidatedCookiesPath(): string | null {
   const raw = process.env.YT_COOKIES_PATH?.trim();
   if (!raw) return null;
-  // Ignore raw Authorization/header strings mistakenly pasted into YT_COOKIES_PATH
-  if (raw.includes('\n') || raw.includes(';')) return null;
-  const resolved = path.resolve(process.cwd(), raw);
-  if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-    return resolved;
+  // Ignore raw Authorization/header strings or malformed paths pasted into YT_COOKIES_PATH
+  if (/[\r\n;\0]/.test(raw)) return null;
+  try {
+    const resolved = path.resolve(process.cwd(), raw);
+    const stat = fs.statSync(resolved);
+    if (stat.isFile() && stat.size > 0 && stat.size <= 512 * 1024) {
+      return resolved;
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -216,9 +221,10 @@ interface ParsedCookieInfo {
 }
 
 function normalizeEscapedNewlines(raw: string): string {
-  const trimmed = raw.trim();
-  // Support env values pasted with literal "\n" or "\t" escapes
-  if (!trimmed.includes('\n') && (trimmed.includes('\\n') || trimmed.includes('\\t'))) {
+  const trimmed = raw.replace(/^\uFEFF+/, '').trim();
+  const looksLikeJson = /^(?:['"]\s*){0,2}[\[{]/.test(trimmed);
+  // Support Netscape/header env values pasted with literal "\n" or "\t" escapes without corrupting JSON
+  if (!looksLikeJson && !trimmed.includes('\n') && (trimmed.includes('\\n') || trimmed.includes('\\t'))) {
     return trimmed.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\t/g, '\t');
   }
   return trimmed;

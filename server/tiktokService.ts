@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseCookiesInput } from './cookieUtils.js';
+import { parseCookiesInput, readCookieFileSafe } from './cookieUtils.js';
 import {
   createTempJobDir,
   removeTempJobDir,
@@ -233,15 +233,11 @@ function loadTikTokCookies(): ParsedCookieInfo {
     const res = parseText(rawHdr, 'TIKTOK_COOKIES');
     if (res.header) return res;
   }
-  if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
-    const resolved = path.resolve(process.cwd(), rawPath);
-    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-      try {
-        const res = parseText(fs.readFileSync(resolved, 'utf8'), 'TIKTOK_COOKIES_PATH');
-        if (res.header) return res;
-      } catch {
-        // Ignore unreadable cookie file
-      }
+  if (rawPath) {
+    const fileText = readCookieFileSafe(rawPath);
+    if (fileText) {
+      const res = parseText(fileText, 'TIKTOK_COOKIES_PATH');
+      if (res.header) return res;
     }
   }
   return { header: null, rawNetscape: null, source: 'none' };
@@ -254,11 +250,12 @@ function writeTempCookies(jobDir: string, info: ParsedCookieInfo): string | null
     const lines = ['# Netscape HTTP Cookie File'];
     for (const rawLine of info.rawNetscape.split(/\r?\n/)) {
       const line = rawLine.trim();
-      if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+      if (!line || /[\r\n\0]/.test(line) || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
       const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
       const parts = clean.split('\t');
       if (parts.length < 7) continue;
-      if (!parts[0].toLowerCase().includes('tiktok.com')) continue;
+      if (/[\r\n\t\s;\0]/.test(parts[0]) || !parts[0].toLowerCase().includes('tiktok.com')) continue;
+      if (/[\r\n\t\0]/.test(parts[2]) || !parts[5] || /[\r\n\t;=\s\0]/.test(parts[5]) || !parts[6] || /[\r\n\t;\0]/.test(parts[6])) continue;
       lines.push(line);
     }
     fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
@@ -271,7 +268,7 @@ function writeTempCookies(jobDir: string, info: ParsedCookieInfo): string | null
     if (eq === -1) continue;
     const name = chunk.slice(0, eq).trim();
     const value = chunk.slice(eq + 1).trim();
-    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value)) continue;
+    if (!name || !value || /[\r\n\t;=\s\0]/.test(name) || /[\r\n\t;\0]/.test(value)) continue;
     lines.push(`.tiktok.com\tTRUE\t/\tTRUE\t${expires}\t${name}\t${value}`);
   }
   fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
@@ -323,24 +320,75 @@ function rewritePhotoUrlToVideo(urlStr: string): string {
   }
 }
 
+async function fetchWithValidatedRedirects(
+  initialUrl: string,
+  baseHeaders: Record<string, string>,
+  cookieHeader: string | null | undefined,
+  timeoutMs: number,
+  validateHop: (url: string) => void,
+  keepCookiesOnHop?: (fromHost: string, toHost: string) => boolean
+): Promise<{ res: Response; finalUrl: string }> {
+  let currentUrl = initialUrl;
+  let activeCookies = cookieHeader || '';
+  const maxHops = 5;
+
+  for (let hop = 0; hop <= maxHops; hop++) {
+    validateHop(currentUrl);
+    const headers: Record<string, string> = { ...baseHeaders };
+    if (activeCookies) {
+      headers.Cookie = activeCookies;
+    }
+    const res = await fetch(currentUrl, {
+      redirect: 'manual',
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc || hop === maxHops) {
+        return { res, finalUrl: currentUrl };
+      }
+      const nextUrl = new URL(loc, currentUrl).toString();
+      const fromHost = new URL(currentUrl).hostname.toLowerCase();
+      const toHost = new URL(nextUrl).hostname.toLowerCase();
+      validateHop(nextUrl);
+      if (activeCookies) {
+        const allowCookie = keepCookiesOnHop
+          ? keepCookiesOnHop(fromHost, toHost)
+          : fromHost === toHost;
+        if (!allowCookie) activeCookies = '';
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+    return { res, finalUrl: currentUrl };
+  }
+  throw new Error('Demasiadas redirecciones al conectar con TikTok.');
+}
+
 async function fetchTikTokPageHtml(
   targetUrl: string,
   cookieHeader: string | null
 ): Promise<{ html: string; finalUrl: string; mergedCookies: string }> {
-  const res = await fetch(targetUrl, {
-    redirect: 'follow',
-    headers: {
+  const { res, finalUrl } = await fetchWithValidatedRedirects(
+    targetUrl,
+    {
       'User-Agent': BROWSER_UA,
       'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
     },
-    signal: AbortSignal.timeout(12_000),
-  });
+    cookieHeader,
+    12_000,
+    (hopUrl) => {
+      extractTikTokUrl(hopUrl);
+    },
+    (fromHost, toHost) =>
+      fromHost === toHost ||
+      ((fromHost === 'tiktok.com' || fromHost.endsWith('.tiktok.com')) &&
+        (toHost === 'tiktok.com' || toHost.endsWith('.tiktok.com')))
+  );
 
-  if (res.url) {
-    extractTikTokUrl(res.url);
-  }
   if (!res.ok) {
     throw new Error(`TikTok respondió HTTP ${res.status}`);
   }
@@ -351,7 +399,7 @@ async function fetchTikTokPageHtml(
       : [];
   const mergedCookies = mergeCookieHeaders(cookieHeader, setCookies.join('; '));
   const html = await res.text();
-  return { html, finalUrl: res.url || targetUrl, mergedCookies };
+  return { html, finalUrl, mergedCookies };
 }
 
 function parseItemFromTikTokHtml(html: string): { detail: any; item: any } {
@@ -717,24 +765,23 @@ async function downloadImageBuffer(
   cookieHeader: string,
   maxBytes: number = 15 * 1024 * 1024
 ): Promise<{ buffer: Buffer; mimetype: string }> {
-  if (!isAllowedMediaHost(url)) {
-    throw new Error('La URL de imagen no pertenece a un CDN permitido de TikTok.');
-  }
-  const res = await fetch(url, {
-    redirect: 'follow',
-    headers: {
+  const { res } = await fetchWithValidatedRedirects(
+    url,
+    {
       'User-Agent': BROWSER_UA,
       Referer: 'https://www.tiktok.com/',
       Accept: 'image/*,*/*;q=0.8',
-      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
     },
-    signal: AbortSignal.timeout(25_000),
-  });
+    cookieHeader,
+    25_000,
+    (hopUrl) => {
+      if (!isAllowedMediaHost(hopUrl)) {
+        throw new Error('La URL de imagen no pertenece a un CDN permitido de TikTok.');
+      }
+    }
+  );
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} descargando imagen de TikTok`);
-  }
-  if (res.url && !isAllowedMediaHost(res.url)) {
-    throw new Error('Redirección de imagen fuera de dominios CDN permitidos.');
   }
   const contentLen = Number(res.headers.get('content-length') || 0);
   if (contentLen > maxBytes) {
@@ -756,24 +803,23 @@ async function downloadLiveVideoBuffer(
   cookieHeader: string,
   maxBytes: number = 15 * 1024 * 1024
 ): Promise<{ buffer: Buffer; mimetype: string }> {
-  if (!isAllowedMediaHost(url)) {
-    throw new Error('La URL de video animado no pertenece a un CDN permitido de TikTok.');
-  }
-  const res = await fetch(url, {
-    redirect: 'follow',
-    headers: {
+  const { res } = await fetchWithValidatedRedirects(
+    url,
+    {
       'User-Agent': BROWSER_UA,
       Referer: 'https://www.tiktok.com/',
       Accept: 'video/mp4,video/*;q=0.9,*/*;q=0.8',
-      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
     },
-    signal: AbortSignal.timeout(30_000),
-  });
+    cookieHeader,
+    30_000,
+    (hopUrl) => {
+      if (!isAllowedMediaHost(hopUrl)) {
+        throw new Error('La URL de video animado no pertenece a un CDN permitido de TikTok.');
+      }
+    }
+  );
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} descargando video animado de TikTok`);
-  }
-  if (res.url && !isAllowedMediaHost(res.url)) {
-    throw new Error('Redirección de video animado fuera de dominios CDN permitidos.');
   }
   const contentLen = Number(res.headers.get('content-length') || 0);
   if (contentLen > maxBytes) {

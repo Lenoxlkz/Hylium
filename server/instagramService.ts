@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseCookiesInput } from './cookieUtils.js';
+import { parseCookiesInput, readCookieFileSafe } from './cookieUtils.js';
 import {
   createTempJobDir,
   removeTempJobDir,
@@ -109,6 +109,10 @@ interface ParsedCookieInfo {
   header: string | null;
   csrfToken: string | null;
   source: 'IG_COOKIES_B64' | 'IG_COOKIES' | 'IG_COOKIES_PATH' | 'none';
+  format: 'netscape' | 'json' | 'header' | 'none';
+  count: number;
+  hasSessionId: boolean;
+  configuredVar?: string;
 }
 
 async function checkBinary(cmd: string, arg: string = '-version'): Promise<boolean> {
@@ -215,6 +219,13 @@ function isAllowedIgMediaHost(urlStr: string): boolean {
   }
 }
 
+function formatIgCookieDiag(info: ParsedCookieInfo): string {
+  if (!info.header) {
+    return info.configuredVar ? `none(invalid:${info.configuredVar},${info.format})` : 'none';
+  }
+  return `${info.source}(${info.format},${info.count},sid=${info.hasSessionId},csrf=${Boolean(info.csrfToken)})`;
+}
+
 function loadInstagramCookies(): ParsedCookieInfo {
   const rawB64 = process.env.IG_COOKIES_B64?.trim() || '';
   const rawHdr = process.env.IG_COOKIES?.trim() || '';
@@ -229,35 +240,51 @@ function loadInstagramCookies(): ParsedCookieInfo {
       'csrftoken',
       'ds_user_id',
     ]);
-    const csrfMatch = parsed.header?.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    const header = parsed.header;
+    const csrfMatch = header?.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    const hasSessionId = Boolean(header && /(?:^|;\s*)sessionid=[^;\s]+/.test(header));
     return {
-      header: parsed.header,
+      header,
       rawNetscape: parsed.rawNetscape,
       csrfToken: csrfMatch ? csrfMatch[1] : null,
-      source: parsed.header ? source : 'none',
+      source: header ? source : 'none',
+      format: parsed.format,
+      count: parsed.count,
+      hasSessionId,
+      configuredVar: header ? undefined : source,
     };
   };
 
+  let firstInvalid: ParsedCookieInfo | null = null;
   if (rawB64) {
     const res = parseText(rawB64, 'IG_COOKIES_B64');
     if (res.header) return res;
+    firstInvalid = firstInvalid || res;
   }
   if (rawHdr) {
     const res = parseText(rawHdr, 'IG_COOKIES');
     if (res.header) return res;
+    firstInvalid = firstInvalid || res;
   }
-  if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
-    const resolved = path.resolve(process.cwd(), rawPath);
-    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-      try {
-        const res = parseText(fs.readFileSync(resolved, 'utf8'), 'IG_COOKIES_PATH');
-        if (res.header) return res;
-      } catch {
-        // Ignore unreadable file
-      }
+  if (rawPath) {
+    const fileText = readCookieFileSafe(rawPath);
+    if (fileText) {
+      const res = parseText(fileText, 'IG_COOKIES_PATH');
+      if (res.header) return res;
+      firstInvalid = firstInvalid || res;
     }
   }
-  return { header: null, rawNetscape: null, csrfToken: null, source: 'none' };
+  return (
+    firstInvalid || {
+      header: null,
+      rawNetscape: null,
+      csrfToken: null,
+      source: 'none',
+      format: 'none',
+      count: 0,
+      hasSessionId: false,
+    }
+  );
 }
 
 function writeTempIgCookies(jobDir: string, info: ParsedCookieInfo): string | null {
@@ -267,11 +294,12 @@ function writeTempIgCookies(jobDir: string, info: ParsedCookieInfo): string | nu
     const lines = ['# Netscape HTTP Cookie File'];
     for (const rawLine of info.rawNetscape.split(/\r?\n/)) {
       const line = rawLine.trim();
-      if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+      if (!line || /[\r\n\0]/.test(line) || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
       const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
       const parts = clean.split('\t');
       if (parts.length < 7) continue;
-      if (!parts[0].toLowerCase().includes('instagram.com')) continue;
+      if (/[\r\n\t\s;\0]/.test(parts[0]) || !parts[0].toLowerCase().includes('instagram.com')) continue;
+      if (/[\r\n\t\0]/.test(parts[2]) || !parts[5] || /[\r\n\t;=\s\0]/.test(parts[5]) || !parts[6] || /[\r\n\t;\0]/.test(parts[6])) continue;
       lines.push(line);
     }
     fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
@@ -284,7 +312,7 @@ function writeTempIgCookies(jobDir: string, info: ParsedCookieInfo): string | nu
     if (eq === -1) continue;
     const name = chunk.slice(0, eq).trim();
     const value = chunk.slice(eq + 1).trim();
-    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value)) continue;
+    if (!name || !value || /[\r\n\t;=\s\0]/.test(name) || /[\r\n\t;\0]/.test(value)) continue;
     lines.push(`.instagram.com\tTRUE\t/\tTRUE\t${expires}\t${name}\t${value}`);
   }
   fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
@@ -336,11 +364,41 @@ function extractMusicUrlFromRoot(root: any): string | undefined {
     root?.music_metadata?.original_sound_info?.progressive_download_url,
     root?.seo_original_audio?.progressive_download_url,
     root?.carousel_media_audio?.progressive_download_url,
+    root?.audio_asset_info?.progressive_download_url,
+    root?.music_info?.music_asset_info?.progressive_download_url,
+    root?.music_info?.music_asset_info?.fast_start_progressive_download_url,
+    root?.audio_src,
     root?.audio_url,
   ];
   for (const c of candidates) {
     if (typeof c === 'string' && c.startsWith('http') && isAllowedIgMediaHost(c)) {
       return c;
+    }
+  }
+  return undefined;
+}
+
+function unescapeJsonUrlLiteral(raw: string): string {
+  return raw
+    .replace(/\\\//g, '/')
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+function extractRawIgMusicUrlFromHtml(html: string): string | undefined {
+  const keys = [
+    'fast_start_progressive_download_url',
+    'progressive_download_url',
+    'audio_src',
+    'audio_url',
+  ];
+  for (const key of keys) {
+    const re = new RegExp(`"${key}"\\s*:\\s*"(https?:\\\\?/\\\\?/[^"]+)"`, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null) {
+      const candidate = decodeHtmlEntities(unescapeJsonUrlLiteral(m[1]));
+      if (isAllowedIgMediaHost(candidate)) {
+        return candidate;
+      }
     }
   }
   return undefined;
@@ -437,25 +495,190 @@ async function resolveViaAuthenticatedApi(
   const res = await fetch(`https://www.instagram.com/api/v1/media/${mediaId}/info/`, {
     headers: {
       'User-Agent': BROWSER_UA,
-      Accept: 'application/json',
+      Accept: '*/*',
+      'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
       'X-IG-App-ID': IG_APP_ID,
       'X-ASBD-ID': '129477',
+      'X-IG-WWW-Claim': '0',
+      'X-Requested-With': 'XMLHttpRequest',
+      'Sec-Fetch-Site': 'same-origin',
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Dest': 'empty',
+      Origin: 'https://www.instagram.com',
       ...(cookies.csrfToken ? { 'X-CSRFToken': cookies.csrfToken } : {}),
       Cookie: cookies.header,
       Referer: canonicalUrl,
     },
+    redirect: 'manual',
     signal: AbortSignal.timeout(12_000),
   });
+  if (res.status >= 300 && res.status < 400) {
+    const loc = res.headers.get('location') || '';
+    const reason = /login/i.test(loc)
+      ? 'redirigió a inicio de sesión (cookies vencidas o bloqueadas)'
+      : /challenge|checkpoint/i.test(loc)
+        ? 'redirigió a verificación de seguridad/challenge'
+        : `redirigió (HTTP ${res.status})`;
+    throw new Error(`Instagram API ${reason}`);
+  }
   if (!res.ok) {
     throw new Error(`Instagram API respondió HTTP ${res.status}`);
   }
-  const json: any = await res.json();
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  const text = await res.text();
+  if (!ct.includes('json') && text.trimStart().startsWith('<')) {
+    const isChallenge = /challenge|checkpoint/i.test(text);
+    const isLogin = /"login_page"|accounts\/login/i.test(text);
+    throw new Error(
+      isChallenge
+        ? 'Instagram API devolvió página de verificación/challenge'
+        : isLogin
+          ? 'Instagram API devolvió pantalla de login (cookies vencidas o bloqueadas por IP)'
+          : 'Instagram API devolvió HTML en lugar de JSON (posible bloqueo temporal de IP o sesión)'
+    );
+  }
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error('Instagram API devolvió una respuesta no-JSON inválida.');
+  }
   const root = Array.isArray(json?.items) ? json.items[0] : null;
   if (!root) {
     throw new Error('Instagram API no devolvió la publicación.');
   }
 
   return parseMediaObjectToPost(root, canonicalUrl, shortcode, 'ig-api');
+}
+
+function findMediaObjectInJson(node: any, shortcode: string, depth = 0): any | null {
+  if (!node || typeof node !== 'object' || depth > 40) return null;
+  if (Array.isArray(node)) {
+    for (const el of node) {
+      const found = findMediaObjectInJson(el, shortcode, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (
+    node.xig_polaris_media?.if_not_gated_logged_out &&
+    typeof node.xig_polaris_media.if_not_gated_logged_out === 'object'
+  ) {
+    return node.xig_polaris_media.if_not_gated_logged_out;
+  }
+  if (
+    (node.code === shortcode || node.shortcode === shortcode) &&
+    (Array.isArray(node.carousel_media) ||
+      Array.isArray(node.video_versions) ||
+      Array.isArray(node.image_versions2?.candidates))
+  ) {
+    return node;
+  }
+  for (const val of Object.values(node)) {
+    if (val && typeof val === 'object') {
+      const found = findMediaObjectInJson(val, shortcode, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * Tier 1B: Authenticated Instagram web page SSR (when /api/v1/media/{id}/info/ returns HTML/redirect).
+ */
+async function resolveViaAuthenticatedWebPage(
+  canonicalUrl: string,
+  shortcode: string,
+  cookies: ParsedCookieInfo
+): Promise<ResolvedIGPost> {
+  if (!cookies.header) {
+    throw new Error('Sin cookies de Instagram configuradas.');
+  }
+  const res = await fetch(`https://www.instagram.com/p/${shortcode}/`, {
+    headers: {
+      'User-Agent': BROWSER_UA,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7',
+      'Sec-Fetch-Dest': 'document',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': 'none',
+      'Sec-Fetch-User': '?1',
+      'Upgrade-Insecure-Requests': '1',
+      Cookie: cookies.header,
+    },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (res.status >= 300 && res.status < 400) {
+    const loc = res.headers.get('location') || '';
+    throw new Error(
+      /login|challenge|checkpoint/i.test(loc)
+        ? 'Instagram web redirigió a login/verificación (cookies vencidas o bloqueadas)'
+        : `Instagram web redirigió (HTTP ${res.status})`
+    );
+  }
+  if (!res.ok) {
+    throw new Error(`Instagram web respondió HTTP ${res.status}`);
+  }
+  const html = await res.text();
+  const rawMusic = extractRawIgMusicUrlFromHtml(html);
+
+  const scriptRe = /<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRe.exec(html)) !== null) {
+    const raw = match[1];
+    if (
+      !raw.includes('xig_polaris_media') &&
+      !raw.includes('music_metadata') &&
+      !raw.includes('clips_metadata') &&
+      !raw.includes(shortcode)
+    ) {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      const root = findMediaObjectInJson(parsed, shortcode);
+      if (root) {
+        const post = parseMediaObjectToPost(root, canonicalUrl, shortcode, 'ig-api');
+        if (!post.musicUrl && rawMusic) {
+          post.musicUrl = rawMusic;
+          post.meta.hasBackgroundAudio = true;
+        }
+        return post;
+      }
+    } catch {
+      // Try next script block
+    }
+  }
+
+  if (rawMusic) {
+    return {
+      meta: {
+        url: canonicalUrl,
+        shortcode,
+        title: 'Audio de Instagram',
+        author: 'Instagram',
+        photosCount: 0,
+        videosCount: 0,
+        itemsCount: 0,
+        durationSeconds: 0,
+        hasBackgroundAudio: true,
+      },
+      items: [],
+      musicUrl: rawMusic,
+      engine: 'ig-api',
+    };
+  }
+
+  const isLogin = /accounts\/login|"login_page"|LoginForm/i.test(html);
+  const isChallenge = /challenge|checkpoint/i.test(html);
+  throw new Error(
+    isChallenge
+      ? 'Instagram web devolvió verificación/challenge'
+      : isLogin
+        ? 'Instagram web devolvió pantalla de login'
+        : 'Instagram web autenticado no expuso datos del post'
+  );
 }
 
 function findPolarisMediaObject(node: any): any | null {
@@ -670,33 +893,67 @@ async function resolveViaPublicEmbed(
   );
 }
 
-async function resolveInstagramPost(rawInput: string): Promise<ResolvedIGPost> {
+async function resolveInstagramPost(
+  rawInput: string,
+  options: { allowAudioOnly?: boolean } = {}
+): Promise<{
+  post: ResolvedIGPost;
+  authFailureReason?: string;
+  cookieDiag: string;
+}> {
   const { url, shortcode } = extractInstagramUrl(rawInput);
   const cookies = loadInstagramCookies();
+  const cookieDiag = formatIgCookieDiag(cookies);
+  let authFailureReason: string | undefined;
 
   if (cookies.header) {
     try {
-      return await resolveViaAuthenticatedApi(url, shortcode, cookies);
+      return {
+        post: await resolveViaAuthenticatedApi(url, shortcode, cookies),
+        cookieDiag,
+      };
     } catch (apiErr: any) {
+      authFailureReason = apiErr?.message || String(apiErr);
       console.warn(
-        `[Instagram] API autenticada (${cookies.source}) fallo -> Polaris público:`,
-        apiErr?.message || apiErr
+        `[Instagram] API autenticada (${cookieDiag}) fallo -> web autenticada:`,
+        authFailureReason
+      );
+    }
+    try {
+      const authWeb = await resolveViaAuthenticatedWebPage(url, shortcode, cookies);
+      if (authWeb.items.length > 0 || (options.allowAudioOnly && authWeb.musicUrl)) {
+        return { post: authWeb, authFailureReason, cookieDiag };
+      }
+    } catch (webErr: any) {
+      const webMsg = webErr?.message || String(webErr);
+      authFailureReason = authFailureReason ? `${authFailureReason} | ${webMsg}` : webMsg;
+      console.warn(
+        `[Instagram] web autenticada (${cookieDiag}) fallo -> Polaris público:`,
+        webMsg
       );
     }
   }
 
   try {
-    return await resolveViaPublicPolarisPage(url, shortcode);
+    return {
+      post: await resolveViaPublicPolarisPage(url, shortcode),
+      authFailureReason,
+      cookieDiag,
+    };
   } catch (polarisErr: any) {
     console.warn('[Instagram] Polaris público fallo -> embed público:', polarisErr?.message || polarisErr);
   }
 
-  return resolveViaPublicEmbed(url, shortcode);
+  return {
+    post: await resolveViaPublicEmbed(url, shortcode),
+    authFailureReason,
+    cookieDiag,
+  };
 }
 
 export async function resolveInstagramMeta(rawInput: string): Promise<InstagramMeta> {
-  const resolved = await resolveInstagramPost(rawInput);
-  return resolved.meta;
+  const { post } = await resolveInstagramPost(rawInput);
+  return post.meta;
 }
 
 async function downloadIgBuffer(
@@ -851,13 +1108,14 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
   let lastError = 'No se pudo obtener la publicación de Instagram.';
 
   try {
-    resolved = await resolveInstagramPost(target.url);
+    const res = await resolveInstagramPost(target.url, { allowAudioOnly: false });
+    resolved = res.post;
   } catch (err: any) {
     lastError = err?.message || lastError;
     console.warn('[Instagram] resolve fallo:', lastError);
   }
 
-  if (resolved) {
+  if (resolved && resolved.items.length > 0) {
     const isSingle = resolved.items.length === 1;
     const maxItemBytes = isSingle ? MAX_DOC_MEDIA_BYTES : MAX_CAROUSEL_ITEM_BYTES;
     const specs = resolved.items.slice(0, 20);
@@ -1230,7 +1488,9 @@ export async function downloadInstagramVoiceNote(rawInput: string): Promise<Down
     let isCarousel = false;
 
     try {
-      const resolved = await resolveInstagramPost(target.url);
+      const { post: resolved, authFailureReason, cookieDiag } = await resolveInstagramPost(target.url, {
+        allowAudioOnly: true,
+      });
       meta = resolved.meta;
       engine = resolved.engine;
       isCarousel = resolved.items.length > 1;
@@ -1238,13 +1498,21 @@ export async function downloadInstagramVoiceNote(rawInput: string): Promise<Down
       const anyVideo = resolved.items.find((x) => x.type === 'video');
       const sourceUrl = resolved.musicUrl || firstVideo?.url;
       if (!sourceUrl) {
+        if (cookieDiag !== 'none' && !cookieDiag.startsWith('none(invalid:')) {
+          const detail = authFailureReason ? ` (${authFailureReason})` : '';
+          throw new Error(
+            anyVideo
+              ? `No pude extraer la música de fondo aun cargando ${cookieDiag}${detail}.`
+              : `No pude extraer el audio de fondo de esta publicación de fotos aun cargando ${cookieDiag}${detail}. Si tus cookies siguen activas en el navegador, Instagram puede estar pidiendo verificación o bloqueando esta IP.`
+          );
+        }
         if (anyVideo) {
           throw new Error(
-            'Los videos de este carrusel no traen audio incrustado en la vista pública (si la publicación usa música de fondo de Instagram, configura IG_COOKIES_B64 para extraerla).'
+            'Los videos de este carrusel no traen audio incrustado en la vista pública (si la publicación usa música de fondo de Instagram, configura IG_COOKIES o IG_COOKIES_B64 para extraerla).'
           );
         }
         throw new Error(
-          'Instagram no expone el audio de fondo de publicaciones de fotos sin sesión. Configura IG_COOKIES_B64 para extraerlo, o envía un reel/video.'
+          'Instagram no expone el audio de fondo de publicaciones de fotos sin sesión. Configura IG_COOKIES o IG_COOKIES_B64 para extraerlo, o envía un reel/video.'
         );
       }
       if (firstVideo && firstVideo.durationSeconds > MAX_AUDIO_SECONDS && !resolved.musicUrl) {

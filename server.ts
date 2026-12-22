@@ -5,11 +5,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { resolveBestTempDir } from './server/chunkedDownload.js';
+import { logPlatformCookieSummary } from './server/cookieUtils.js';
 import { sqliteStore } from './server/db.js';
 import { botManager } from './server/botManager.js';
 
 dotenv.config();
 resolveBestTempDir(true);
+logPlatformCookieSummary();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

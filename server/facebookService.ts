@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseCookiesInput } from './cookieUtils.js';
+import { parseCookiesInput, readCookieFileSafe } from './cookieUtils.js';
 import {
   createTempJobDir,
   removeTempJobDir,
@@ -260,16 +260,12 @@ function loadFacebookCookies(): ParsedCookieInfo {
     if (res.header) return res;
     firstInvalid = firstInvalid || res;
   }
-  if (rawPath && !rawPath.includes('\n') && !rawPath.includes(';')) {
-    const resolved = path.resolve(process.cwd(), rawPath);
-    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-      try {
-        const res = parseText(fs.readFileSync(resolved, 'utf8'), 'FB_COOKIES_PATH');
-        if (res.header) return res;
-        firstInvalid = firstInvalid || res;
-      } catch {
-        // Ignore unreadable file
-      }
+  if (rawPath) {
+    const fileText = readCookieFileSafe(rawPath);
+    if (fileText) {
+      const res = parseText(fileText, 'FB_COOKIES_PATH');
+      if (res.header) return res;
+      firstInvalid = firstInvalid || res;
     }
   }
   return (
@@ -291,11 +287,12 @@ function writeTempFbCookies(jobDir: string, info: ParsedCookieInfo): string | nu
     const lines = ['# Netscape HTTP Cookie File'];
     for (const rawLine of info.rawNetscape.split(/\r?\n/)) {
       const line = rawLine.trim();
-      if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
+      if (!line || /[\r\n\0]/.test(line) || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
       const clean = line.startsWith('#HttpOnly_') ? line.slice('#HttpOnly_'.length) : line;
       const parts = clean.split('\t');
       if (parts.length < 7) continue;
-      if (!parts[0].toLowerCase().includes('facebook.com')) continue;
+      if (/[\r\n\t\s;\0]/.test(parts[0]) || !parts[0].toLowerCase().includes('facebook.com')) continue;
+      if (/[\r\n\t\0]/.test(parts[2]) || !parts[5] || /[\r\n\t;=\s\0]/.test(parts[5]) || !parts[6] || /[\r\n\t;\0]/.test(parts[6])) continue;
       lines.push(line);
     }
     fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
@@ -308,7 +305,7 @@ function writeTempFbCookies(jobDir: string, info: ParsedCookieInfo): string | nu
     if (eq === -1) continue;
     const name = chunk.slice(0, eq).trim();
     const value = chunk.slice(eq + 1).trim();
-    if (!name || !value || /[\r\n\t]/.test(name) || /[\r\n\t]/.test(value)) continue;
+    if (!name || !value || /[\r\n\t;=\s\0]/.test(name) || /[\r\n\t;\0]/.test(value)) continue;
     lines.push(`.facebook.com\tTRUE\t/\tTRUE\t${expires}\t${name}\t${value}`);
   }
   fs.writeFileSync(outPath, lines.join('\n') + '\n', { mode: 0o600 });
