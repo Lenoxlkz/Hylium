@@ -5,7 +5,7 @@ import { Boom } from '@hapi/boom';
 import pino from 'pino';
 import { sqliteStore, BotCommandRecord, BotLogRecord } from './db.js';
 import { useSQLiteAuthState } from './sqliteAuthState.js';
-import { MAX_INLINE_MEDIA_MB } from './chunkedDownload.js';
+import { MAX_INLINE_MEDIA_MB, beginMediaUpload } from './chunkedDownload.js';
 import {
   searchYouTube,
   resolveYouTubeTarget,
@@ -1292,8 +1292,19 @@ class BotManager {
                 }
           ) as unknown as Baileys.AnyMessageContent;
 
-          const sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
-          this.trackSentMessage(sent);
+          const endUpload = beginMediaUpload();
+          let sent: any;
+          try {
+            sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
+            this.trackSentMessage(sent);
+          } finally {
+            try {
+              media.cleanup?.();
+            } catch (cleanupErr) {
+              console.warn('[Storage] error limpiando video de YouTube:', cleanupErr);
+            }
+            endUpload();
+          }
 
           const elapsedMs = Math.max(1, Math.round(performance.now() - start));
           this.lastLatencyMs = elapsedMs;
@@ -1311,7 +1322,11 @@ class BotManager {
             .catch(() => {});
           return;
         } finally {
-          media.cleanup?.();
+          try {
+            media.cleanup?.();
+          } catch {
+            // Already logged above
+          }
         }
       }
 
@@ -1513,7 +1528,8 @@ class BotManager {
       const sendSingleSlide = async (
         item: (typeof opts.items)[number],
         caption: string,
-        quoteMsg: any | undefined
+        quoteMsg: any | undefined,
+        cleanupAfterSend = false
       ) => {
         const payload =
           item.mediaType === 'video' && item.asDocument && item.filePath
@@ -1544,12 +1560,24 @@ class BotManager {
                 mimetype: item.mimetype,
                 caption,
               };
-        const sent = await sock.sendMessage(
-          remoteJid,
-          payload as unknown as Baileys.AnyMessageContent,
-          quoteMsg ? { quoted: quoteMsg } : undefined
-        );
-        this.trackSentMessage(sent);
+        const endUpload = beginMediaUpload();
+        try {
+          const sent = await sock.sendMessage(
+            remoteJid,
+            payload as unknown as Baileys.AnyMessageContent,
+            quoteMsg ? { quoted: quoteMsg } : undefined
+          );
+          this.trackSentMessage(sent);
+        } finally {
+          if (cleanupAfterSend) {
+            try {
+              item.cleanup?.();
+            } catch (cleanupErr) {
+              console.warn(`${tag} error limpiando temporal item #${item.index}:`, cleanupErr);
+            }
+          }
+          endUpload();
+        }
       };
 
       // Single slide -> send directly as native WhatsApp video/GIF, MP4 document (if > 55 MB), or image
@@ -1572,7 +1600,7 @@ class BotManager {
             ? `\n↳ _Enviado como MP4 descargable (supera ${MAX_INLINE_MEDIA_MB} MB para reproducción directa; ábrelo en tu reproductor)._`
             : '');
 
-        await sendSingleSlide(item, caption, msg);
+        await sendSingleSlide(item, caption, msg, true);
         return 'media';
       }
 
@@ -1653,8 +1681,14 @@ class BotManager {
               },
             } as unknown as Baileys.AnyMessageContent;
 
-            const sent = await sock.sendMessage(remoteJid, carouselPayload, { quoted: msg });
-            this.trackSentMessage(sent);
+            const endCarouselUpload = beginMediaUpload();
+            let sent: any;
+            try {
+              sent = await sock.sendMessage(remoteJid, carouselPayload, { quoted: msg });
+              this.trackSentMessage(sent);
+            } finally {
+              endCarouselUpload();
+            }
             sentSlideCount += chunk.length;
             console.log(
               `${tag} carousel OK part=${partIdx + 1}/${totalParts} cards=${chunk.length} videos=${chunkLiveCount} photos=${chunk.length - chunkLiveCount}`
@@ -1682,13 +1716,17 @@ class BotManager {
               `│ ${opts.author} · _${opts.platform}_\n` +
               `↳ ${label} \`${item.index}/${total}\``
             : `${icon} ${label} \`${item.index}/${total}\``;
-        await sendSingleSlide(item, caption, sentSlideCount === 0 && i === 0 ? msg : undefined);
+        await sendSingleSlide(item, caption, sentSlideCount === 0 && i === 0 ? msg : undefined, true);
       }
       console.log(`${tag} fallback archivos OK count=${remaining.length}`);
       return 'media';
     } finally {
       for (const item of opts.items) {
-        item.cleanup?.();
+        try {
+          item.cleanup?.();
+        } catch (cleanupErr) {
+          console.warn('[Storage] error limpiando temporal residual:', cleanupErr);
+        }
       }
     }
   }
@@ -2773,8 +2811,19 @@ class BotManager {
                 }
           ) as unknown as Baileys.AnyMessageContent;
 
-          const sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
-          this.trackSentMessage(sent);
+          const endUpload = beginMediaUpload();
+          let sent: any;
+          try {
+            sent = await sock.sendMessage(remoteJid, videoPayload, { quoted: msg });
+            this.trackSentMessage(sent);
+          } finally {
+            try {
+              media.cleanup?.();
+            } catch (cleanupErr) {
+              console.warn('[Storage] error limpiando video de TikTok:', cleanupErr);
+            }
+            endUpload();
+          }
 
           const elapsedMs = Math.max(1, Math.round(performance.now() - start));
           this.lastLatencyMs = elapsedMs;
@@ -2792,7 +2841,11 @@ class BotManager {
             .catch(() => {});
           return;
         } finally {
-          media.cleanup?.();
+          try {
+            media.cleanup?.();
+          } catch {
+            // Already logged above
+          }
         }
       }
 

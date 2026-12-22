@@ -9,6 +9,19 @@ const MIN_SIZE_FOR_CHUNKED_BYTES = 6 * 1024 * 1024; // 6 MB threshold
 
 let activeTempDirCache: string | null = null;
 let initialOsTmpDir: string | null = null;
+let idleSweepTimer: NodeJS.Timeout | null = null;
+let postUploadRecheckTimer: NodeJS.Timeout | null = null;
+let activeMediaUploads = 0;
+
+const activeJobDirs = new Set<string>();
+const pendingRetryDirs = new Set<string>();
+const preUploadBaileysFiles = new Map<string, Set<string>>();
+
+// Strictly match only Hylium Bot job folders and Baileys media temp files (no false positives)
+const HYLIUM_JOB_DIR_RE =
+  /^(?:hylium-(?:dl|pin)-|wa-(?:xv|xyt|xa|igv|igyt|iga|fbv|fbyt|fba|ttv|tta|ytv|yta)-)/;
+const BAILEYS_TEMP_FILE_RE =
+  /^(?:(?:document|video|audio|image|sticker|ptt|ptv|thumbnail|img|product-catalog-image)3EB0[0-9A-F]{18}(?:-(?:enc|original))?|3EB0[0-9A-F]{18}\.jpg)$/;
 
 function getFreeBytesForDir(dir: string): number {
   try {
@@ -19,6 +32,47 @@ function getFreeBytesForDir(dir: string): number {
   } catch {
     return -1;
   }
+}
+
+function getPathSizeBytes(targetPath: string): number {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) return 0;
+    if (st.isFile()) return st.size;
+    if (!st.isDirectory()) return 0;
+    let total = 0;
+    for (const entry of fs.readdirSync(targetPath)) {
+      total += getPathSizeBytes(path.join(targetPath, entry));
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+function getTempCandidates(): Array<{ dir: string; shared: boolean }> {
+  if (!initialOsTmpDir) {
+    initialOsTmpDir = os.tmpdir();
+  }
+  const dbPath = path.resolve(process.cwd(), process.env.SQLITE_DB_PATH || './data/bot.sqlite');
+  const raw: Array<{ dir: string; shared: boolean }> = [
+    { dir: process.env.HYLIUM_TMP_DIR?.trim() || '', shared: false },
+    { dir: path.join(path.dirname(dbPath), '.tmp'), shared: false },
+    { dir: path.resolve(process.cwd(), '.tmp'), shared: false },
+    { dir: '/var/tmp', shared: true },
+    { dir: initialOsTmpDir, shared: initialOsTmpDir === '/tmp' || initialOsTmpDir === '/var/tmp' },
+  ].filter((c) => Boolean(c.dir));
+
+  const seen = new Set<string>();
+  const unique: Array<{ dir: string; shared: boolean }> = [];
+  for (const item of raw) {
+    const abs = path.resolve(item.dir);
+    if (!seen.has(abs)) {
+      seen.add(abs);
+      unique.push({ dir: abs, shared: item.shared || abs === '/tmp' || abs === '/var/tmp' });
+    }
+  }
+  return unique;
 }
 
 function isDirWritable(dir: string): boolean {
@@ -33,24 +87,194 @@ function isDirWritable(dir: string): boolean {
   }
 }
 
-function sweepStaleTempEntries(baseDir: string, maxAgeMs = 30 * 60_000): void {
+function isKnownTempChildJobDir(absDir: string): boolean {
+  const base = path.basename(absDir);
+  if (!HYLIUM_JOB_DIR_RE.test(base)) return false;
+  const parent = path.resolve(path.dirname(absDir));
+  const candidates = getTempCandidates().map((c) => c.dir);
+  if (activeTempDirCache) candidates.push(path.resolve(activeTempDirCache));
+  return candidates.includes(parent);
+}
+
+function snapshotBaileysTempFiles(): Map<string, Set<string>> {
+  const snap = new Map<string, Set<string>>();
+  for (const { dir } of getTempCandidates()) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const files = new Set<string>();
+      for (const name of fs.readdirSync(dir)) {
+        if (BAILEYS_TEMP_FILE_RE.test(name)) {
+          files.add(name);
+        }
+      }
+      snap.set(dir, files);
+    } catch {
+      // Ignore unreadable dir
+    }
+  }
+  return snap;
+}
+
+function sweepStaleTempEntries(
+  baseDir: string,
+  options: {
+    shared: boolean;
+    jobDirMinAgeMs: number;
+    baileysMinAgeMs: number;
+    newlyCreatedOnly?: Set<string>;
+  }
+): { removedDirs: number; removedBaileys: number; freedBytes: number } {
+  let removedDirs = 0;
+  let removedBaileys = 0;
+  let freedBytes = 0;
+
   try {
+    if (!fs.existsSync(baseDir)) {
+      return { removedDirs, removedBaileys, freedBytes };
+    }
     const now = Date.now();
     for (const name of fs.readdirSync(baseDir)) {
-      if (!name.startsWith('hylium-') && !name.startsWith('wa-')) continue;
-      const full = path.join(baseDir, name);
-      try {
-        const st = fs.statSync(full);
-        if (now - st.mtimeMs > maxAgeMs) {
-          fs.rmSync(full, { recursive: true, force: true });
+      const full = path.resolve(baseDir, name);
+
+      if (HYLIUM_JOB_DIR_RE.test(name)) {
+        if (options.newlyCreatedOnly) continue; // Only touch Baileys files in delta pass
+        if (activeJobDirs.has(full)) continue;
+        try {
+          const st = fs.lstatSync(full);
+          if (!st.isDirectory() || st.isSymbolicLink()) continue;
+          if (now - st.mtimeMs < options.jobDirMinAgeMs) continue;
+          const bytes = getPathSizeBytes(full);
+          fs.rmSync(full, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 });
+          if (!fs.existsSync(full)) {
+            removedDirs++;
+            freedBytes += bytes;
+          }
+        } catch {
+          // Ignore entries removed concurrently or temporarily busy
         }
-      } catch {
-        // Ignore entries removed concurrently
+        continue;
+      }
+
+      if (BAILEYS_TEMP_FILE_RE.test(name)) {
+        if (activeMediaUploads > 0) continue;
+        const isTrackedDelta = options.newlyCreatedOnly ? options.newlyCreatedOnly.has(name) : false;
+        if (options.newlyCreatedOnly && !isTrackedDelta) continue;
+        try {
+          const st = fs.lstatSync(full);
+          if (!st.isFile() || st.isSymbolicLink()) continue;
+          if (!isTrackedDelta && now - st.mtimeMs < options.baileysMinAgeMs) continue;
+          const bytes = st.size;
+          fs.unlinkSync(full);
+          removedBaileys++;
+          freedBytes += bytes;
+        } catch {
+          // Ignore entries removed concurrently or still locked
+        }
       }
     }
   } catch {
     // Ignore unreadable dir
   }
+
+  return { removedDirs, removedBaileys, freedBytes };
+}
+
+function sweepAllTempDirs(
+  mode: 'startup' | 'idle' | 'post-upload',
+  deltaSnapshot?: Map<string, Set<string>>
+): void {
+  let totalDirs = 0;
+  let totalBaileys = 0;
+  let totalFreed = 0;
+
+  for (const { dir, shared } of getTempCandidates()) {
+    if (mode === 'post-upload' && deltaSnapshot && activeMediaUploads === 0) {
+      // Phase 1: Immediately remove ONLY Baileys temp files newly created during our upload session
+      const before = deltaSnapshot.get(dir) || new Set<string>();
+      try {
+        if (fs.existsSync(dir)) {
+          const newFiles = new Set<string>();
+          for (const name of fs.readdirSync(dir)) {
+            if (BAILEYS_TEMP_FILE_RE.test(name) && !before.has(name)) {
+              newFiles.add(name);
+            }
+          }
+          if (newFiles.size > 0) {
+            const deltaRes = sweepStaleTempEntries(dir, {
+              shared,
+              jobDirMinAgeMs: Number.MAX_SAFE_INTEGER,
+              baileysMinAgeMs: 0,
+              newlyCreatedOnly: newFiles,
+            });
+            totalBaileys += deltaRes.removedBaileys;
+            totalFreed += deltaRes.freedBytes;
+          }
+        }
+      } catch {
+        // Ignore unreadable dir
+      }
+    }
+
+    // Phase 2: Sweep unowned stale entries safely (never touching active job dirs or active uploads)
+    const res = sweepStaleTempEntries(dir, {
+      shared,
+      jobDirMinAgeMs: mode === 'startup' ? 60_000 : shared ? 5 * 60_000 : 2 * 60_000,
+      baileysMinAgeMs:
+        mode === 'startup'
+          ? shared
+            ? 30 * 60_000
+            : 2 * 60_000
+          : shared
+          ? 30 * 60_000
+          : 5 * 60_000,
+    });
+    totalDirs += res.removedDirs;
+    totalBaileys += res.removedBaileys;
+    totalFreed += res.freedBytes;
+  }
+
+  if (totalDirs > 0 || totalBaileys > 0) {
+    const freeBytes = activeTempDirCache ? getFreeBytesForDir(activeTempDirCache) : -1;
+    const freeLabel = freeBytes >= 0 ? ` · libre=${formatMb(freeBytes)} MB` : '';
+    const parts: string[] = [];
+    if (totalDirs > 0) parts.push(`${totalDirs} dir`);
+    if (totalBaileys > 0) parts.push(`${totalBaileys} tmp Baileys`);
+    console.log(
+      `[Storage] limpieza (${mode}): ${formatMb(totalFreed)} MB liberados (${parts.join(', ')})${freeLabel}`
+    );
+  }
+}
+
+function scheduleRetryRemove(absDir: string, attempt: number, reason?: string): void {
+  if (attempt > 3 || pendingRetryDirs.has(absDir)) return;
+  pendingRetryDirs.add(absDir);
+  const delayMs = 1500 * Math.pow(2, attempt - 1);
+  const timer = setTimeout(() => {
+    pendingRetryDirs.delete(absDir);
+    if (activeJobDirs.has(absDir) || !fs.existsSync(absDir)) return;
+    const sizeBytes = getPathSizeBytes(absDir);
+    try {
+      fs.rmSync(absDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+    } catch {
+      // Handled below by existence check
+    }
+    if (!fs.existsSync(absDir)) {
+      const freeBytes = activeTempDirCache ? getFreeBytesForDir(activeTempDirCache) : -1;
+      console.log(
+        `[Storage] limpiado (reintento #${attempt}) ${path.basename(absDir)}` +
+          (sizeBytes >= 1024 * 1024 ? ` (${formatMb(sizeBytes)} MB liberados)` : '') +
+          (freeBytes >= 0 ? ` · libre=${formatMb(freeBytes)} MB` : '') +
+          (reason ? ` [${reason}]` : '')
+      );
+    } else if (attempt < 3) {
+      scheduleRetryRemove(absDir, attempt + 1, reason);
+    } else {
+      console.warn(
+        `[Storage] no se pudo borrar temporal ${absDir} (${formatMb(getPathSizeBytes(absDir))} MB)`
+      );
+    }
+  }, delayMs);
+  timer.unref?.();
 }
 
 export function resolveBestTempDir(forceRefresh = false): string {
@@ -61,24 +285,7 @@ export function resolveBestTempDir(forceRefresh = false): string {
     return activeTempDirCache;
   }
 
-  const dbPath = path.resolve(process.cwd(), process.env.SQLITE_DB_PATH || './data/bot.sqlite');
-  const rawCandidates = [
-    process.env.HYLIUM_TMP_DIR?.trim() || '',
-    path.join(path.dirname(dbPath), '.tmp'),
-    path.resolve(process.cwd(), '.tmp'),
-    '/var/tmp',
-    initialOsTmpDir,
-  ].filter(Boolean);
-
-  const uniqueCandidates: string[] = [];
-  const seen = new Set<string>();
-  for (const c of rawCandidates) {
-    const abs = path.resolve(c);
-    if (!seen.has(abs)) {
-      seen.add(abs);
-      uniqueCandidates.push(abs);
-    }
-  }
+  const uniqueCandidates = getTempCandidates().map((c) => c.dir);
 
   let bestDir = initialOsTmpDir;
   let bestFree = -1;
@@ -102,7 +309,16 @@ export function resolveBestTempDir(forceRefresh = false): string {
   process.env.TMP = bestDir;
   process.env.TEMP = bestDir;
 
-  sweepStaleTempEntries(bestDir);
+  sweepAllTempDirs('startup');
+
+  if (!idleSweepTimer) {
+    idleSweepTimer = setInterval(() => {
+      if (activeMediaUploads === 0) {
+        sweepAllTempDirs('idle');
+      }
+    }, 5 * 60_000);
+    idleSweepTimer.unref?.();
+  }
 
   if (forceRefresh || diag.length > 0) {
     console.log(
@@ -115,7 +331,83 @@ export function resolveBestTempDir(forceRefresh = false): string {
 
 export function createTempJobDir(prefix: string): string {
   const base = resolveBestTempDir();
-  return fs.mkdtempSync(path.join(base, prefix));
+  const dir = path.resolve(fs.mkdtempSync(path.join(base, prefix)));
+  activeJobDirs.add(dir);
+  return dir;
+}
+
+export function removeTempJobDir(jobDir: string, reason?: string): void {
+  if (!jobDir) return;
+  const abs = path.resolve(jobDir);
+  activeJobDirs.delete(abs);
+
+  if (!isKnownTempChildJobDir(abs)) {
+    return;
+  }
+  if (!fs.existsSync(abs)) {
+    return;
+  }
+
+  const sizeBytes = getPathSizeBytes(abs);
+  try {
+    fs.rmSync(abs, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+  } catch {
+    // Verified below
+  }
+
+  if (!fs.existsSync(abs)) {
+    if (sizeBytes >= 1024 * 1024) {
+      const freeBytes = activeTempDirCache ? getFreeBytesForDir(activeTempDirCache) : -1;
+      console.log(
+        `[Storage] limpiado ${path.basename(abs)} (${formatMb(sizeBytes)} MB liberados)` +
+          (freeBytes >= 0 ? ` · libre=${formatMb(freeBytes)} MB` : '') +
+          (reason ? ` [${reason}]` : '')
+      );
+    }
+    return;
+  }
+
+  scheduleRetryRemove(abs, 1, reason);
+}
+
+export function beginMediaUpload(): () => void {
+  if (postUploadRecheckTimer) {
+    clearTimeout(postUploadRecheckTimer);
+    postUploadRecheckTimer = null;
+  }
+  if (activeMediaUploads === 0) {
+    preUploadBaileysFiles.clear();
+    for (const [dir, set] of snapshotBaileysTempFiles()) {
+      preUploadBaileysFiles.set(dir, set);
+    }
+  }
+  activeMediaUploads += 1;
+  let ended = false;
+
+  return () => {
+    if (ended) return;
+    ended = true;
+    activeMediaUploads = Math.max(0, activeMediaUploads - 1);
+    if (activeMediaUploads !== 0) return;
+
+    const snap = new Map<string, Set<string>>();
+    for (const [dir, set] of preUploadBaileysFiles) {
+      snap.set(dir, new Set(set));
+    }
+    preUploadBaileysFiles.clear();
+
+    // Immediate zero-false-positive sweep for any Baileys -enc/-original/.jpg created by this upload
+    sweepAllTempDirs('post-upload', snap);
+
+    // Quick follow-up check in case a stream descriptor closed moments after sendMessage resolved
+    postUploadRecheckTimer = setTimeout(() => {
+      postUploadRecheckTimer = null;
+      if (activeMediaUploads === 0) {
+        sweepAllTempDirs('post-upload', snap);
+      }
+    }, 3500);
+    postUploadRecheckTimer.unref?.();
+  };
 }
 
 export const MAX_INLINE_MEDIA_MB = Math.max(10, Math.min(95, Number(process.env.YT_MAX_MEDIA_MB) || 55));
@@ -635,6 +927,6 @@ export async function downloadBufferChunked(
       chunksCount: result.chunksCount,
     };
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTempJobDir(tmpDir);
   }
 }

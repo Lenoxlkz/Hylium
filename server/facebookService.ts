@@ -6,6 +6,7 @@ import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
   createTempJobDir,
+  removeTempJobDir,
   downloadBufferChunked,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
@@ -1109,7 +1110,7 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
                   fileName: sanitizeMp4Filename(resolved!.meta.title, `facebook-${resolved!.meta.postId}`),
                   sizeBytes: actualBytes,
                   asDocument: true,
-                  cleanup: () => fs.rmSync(jobDir, { recursive: true, force: true }),
+                  cleanup: () => removeTempJobDir(jobDir),
                   mimetype: 'video/mp4',
                   width,
                   height,
@@ -1132,7 +1133,7 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
               continue;
             } finally {
               if (!keepJobDir) {
-                fs.rmSync(jobDir, { recursive: true, force: true });
+                removeTempJobDir(jobDir);
               }
             }
           }
@@ -1218,7 +1219,7 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
         keepJobDir = true;
         filePath = sourcePath;
         fileName = sanitizeMp4Filename(`facebook-${target.hintId || 'video'}`, 'facebook-video');
-        cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+        cleanup = () => removeTempJobDir(jobDir);
       } else {
         buffer = fs.readFileSync(sourcePath);
       }
@@ -1259,7 +1260,7 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
       };
     } finally {
       if (!keepJobDir) {
-        fs.rmSync(jobDir, { recursive: true, force: true });
+        removeTempJobDir(jobDir);
       }
     }
   }
@@ -1424,6 +1425,6 @@ export async function downloadFacebookVoiceNote(rawInput: string): Promise<Downl
       engine,
     };
   } finally {
-    fs.rmSync(jobDir, { recursive: true, force: true });
+    removeTempJobDir(jobDir);
   }
 }

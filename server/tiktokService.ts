@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createTempJobDir,
+  removeTempJobDir,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
   MAX_DOC_MEDIA_MB,
@@ -1052,7 +1053,7 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
       keepJobDir = true;
       filePath = finalMp4Path;
       fileName = sanitizeMp4Filename(meta.title, 'tiktok-video');
-      cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+      cleanup = () => removeTempJobDir(jobDir);
     } else {
       buffer = fs.readFileSync(finalMp4Path);
     }
@@ -1083,7 +1084,7 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
     };
   } finally {
     if (!keepJobDir) {
-      fs.rmSync(jobDir, { recursive: true, force: true });
+      removeTempJobDir(jobDir);
     }
   }
 }
@@ -1210,6 +1211,6 @@ export async function downloadTikTokVoiceNote(rawInput: string): Promise<Downloa
       engine,
     };
   } finally {
-    fs.rmSync(jobDir, { recursive: true, force: true });
+    removeTempJobDir(jobDir);
   }
 }

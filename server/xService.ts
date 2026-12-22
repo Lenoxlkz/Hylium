@@ -6,6 +6,7 @@ import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
   createTempJobDir,
+  removeTempJobDir,
   downloadBufferChunked,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
@@ -755,14 +756,14 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
                 fileName = sanitizeMp4Filename(resolved!.meta.title, `x-${resolved!.meta.statusId}`);
                 keepJobDir = true;
                 cleanup = () => {
-                  fs.rmSync(jobDir, { recursive: true, force: true });
+                  removeTempJobDir(jobDir);
                 };
               } else {
                 finalBuffer = fs.readFileSync(tmpMp4);
               }
             } finally {
               if (!keepJobDir) {
-                fs.rmSync(jobDir, { recursive: true, force: true });
+                removeTempJobDir(jobDir);
               }
             }
           } else {
@@ -860,7 +861,7 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
         keepJobDir = true;
         filePath = sourcePath;
         fileName = sanitizeMp4Filename(`x-${target.statusId}`, 'x-video');
-        cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+        cleanup = () => removeTempJobDir(jobDir);
       } else {
         buffer = fs.readFileSync(sourcePath);
       }
@@ -901,7 +902,7 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
       };
     } finally {
       if (!keepJobDir) {
-        fs.rmSync(jobDir, { recursive: true, force: true });
+        removeTempJobDir(jobDir);
       }
     }
   }
@@ -1027,6 +1028,6 @@ export async function downloadXVoiceNote(rawInput: string): Promise<DownloadedXV
       engine,
     };
   } finally {
-    fs.rmSync(jobDir, { recursive: true, force: true });
+    removeTempJobDir(jobDir);
   }
 }

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
   createTempJobDir,
+  removeTempJobDir,
   downloadBufferChunked,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
@@ -970,7 +971,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
                   fileName: sanitizeMp4Filename(resolved!.meta.title, `instagram-${resolved!.meta.shortcode}`),
                   sizeBytes: activeSize,
                   asDocument: true,
-                  cleanup: () => fs.rmSync(jobDir, { recursive: true, force: true }),
+                  cleanup: () => removeTempJobDir(jobDir),
                   mimetype: 'video/mp4',
                   width,
                   height,
@@ -993,7 +994,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
               continue;
             } finally {
               if (!keepJobDir) {
-                fs.rmSync(jobDir, { recursive: true, force: true });
+                removeTempJobDir(jobDir);
               }
             }
           }
@@ -1060,7 +1061,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
                 silentVideosCount++;
               }
             } finally {
-              fs.rmSync(jobDir, { recursive: true, force: true });
+              removeTempJobDir(jobDir);
             }
           } else if (spec.type === 'video' && spec.hasAudio === false) {
             silentVideosCount++;
@@ -1142,7 +1143,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
         keepJobDir = true;
         filePath = sourcePath;
         fileName = sanitizeMp4Filename(`instagram-${target.shortcode}`, 'instagram-video');
-        cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+        cleanup = () => removeTempJobDir(jobDir);
       } else {
         buffer = fs.readFileSync(sourcePath);
       }
@@ -1183,7 +1184,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
       };
     } finally {
       if (!keepJobDir) {
-        fs.rmSync(jobDir, { recursive: true, force: true });
+        removeTempJobDir(jobDir);
       }
     }
   }
@@ -1330,6 +1331,6 @@ export async function downloadInstagramVoiceNote(rawInput: string): Promise<Down
       engine,
     };
   } finally {
-    fs.rmSync(jobDir, { recursive: true, force: true });
+    removeTempJobDir(jobDir);
   }
 }

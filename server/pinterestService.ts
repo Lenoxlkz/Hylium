@@ -6,6 +6,7 @@ import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
   createTempJobDir,
+  removeTempJobDir,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
   MAX_DOC_MEDIA_MB,
@@ -708,7 +709,7 @@ async function downloadPinterestVideo(
       keepTmpDir = true;
       filePath = outMp4;
       fileName = sanitizeMp4Filename(titleHint, 'pinterest-video');
-      cleanup = () => fs.rmSync(tmpDir, { recursive: true, force: true });
+      cleanup = () => removeTempJobDir(tmpDir);
     } else {
       buffer = fs.readFileSync(outMp4);
     }
@@ -730,7 +731,7 @@ async function downloadPinterestVideo(
     };
   } finally {
     if (!keepTmpDir) {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      removeTempJobDir(tmpDir);
     }
   }
 }

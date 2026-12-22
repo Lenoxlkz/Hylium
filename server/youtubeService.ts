@@ -9,6 +9,7 @@ import { Innertube, ClientType, Platform } from 'youtubei.js';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
   createTempJobDir,
+  removeTempJobDir,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
   MAX_DOC_MEDIA_MB,
@@ -1047,7 +1048,7 @@ export async function downloadYouTubeVideo(queryOrUrl: string): Promise<Download
       keepJobDir = true;
       filePath = finalMp4Path;
       fileName = sanitizeMp4Filename(meta.title, `youtube-${meta.videoId}`);
-      cleanup = () => fs.rmSync(jobDir, { recursive: true, force: true });
+      cleanup = () => removeTempJobDir(jobDir);
     } else {
       buffer = fs.readFileSync(finalMp4Path);
     }
@@ -1070,7 +1071,7 @@ export async function downloadYouTubeVideo(queryOrUrl: string): Promise<Download
     };
   } finally {
     if (!keepJobDir) {
-      fs.rmSync(jobDir, { recursive: true, force: true });
+      removeTempJobDir(jobDir);
     }
   }
 }
@@ -1282,7 +1283,7 @@ export async function downloadYouTubeVoiceNote(queryOrUrl: string): Promise<Down
       engine,
     };
   } finally {
-    fs.rmSync(jobDir, { recursive: true, force: true });
+    removeTempJobDir(jobDir);
   }
 }
 
