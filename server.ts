@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { resolveBestTempDir } from './server/chunkedDownload.js';
 import { logPlatformCookieSummary } from './server/cookieUtils.js';
-import { sqliteStore } from './server/db.js';
+import { sqliteStore, normalizeGroupJid, sanitizeGroupIdList } from './server/db.js';
 import { botManager } from './server/botManager.js';
 
 dotenv.config();
@@ -406,6 +406,105 @@ app.patch('/api/settings', async (req, res) => {
   }
 });
 
+// --- WhatsApp Groups & Per-Group Permissions ---
+
+app.get('/api/bot/groups', async (req, res) => {
+  try {
+    await botManager.init();
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const snapshot = await botManager.listParticipatingGroups(forceRefresh);
+    const settings = sqliteStore.getSettings();
+    res.json({
+      success: true,
+      ...snapshot,
+      settings,
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'No se pudieron obtener los grupos de WhatsApp.',
+    });
+  }
+});
+
+app.patch('/api/bot/groups', async (req, res) => {
+  try {
+    await botManager.init();
+    const body = req.body || {};
+
+    let updatedSettings = sqliteStore.getSettings();
+    let logSummary = 'Preferencias de grupos actualizadas.';
+
+    if (body.groupId !== undefined) {
+      const validId = normalizeGroupJid(body.groupId);
+      if (!validId || typeof body.allowed !== 'boolean') {
+        res.status(400).json({
+          success: false,
+          error: 'Se requiere un groupId válido (@g.us) y un valor booleano en allowed.',
+        });
+        return;
+      }
+      updatedSettings = sqliteStore.setGroupPermission(validId, body.allowed);
+      logSummary = `Grupo ${validId} ${body.allowed ? 'permitido' : 'bloqueado'} para respuestas de terceros.`;
+    } else {
+      const patch: Parameters<typeof sqliteStore.updateSettings>[0] = {};
+      if (body.groupFilterMode === 'all_except_blocked' || body.groupFilterMode === 'only_allowed') {
+        patch.groupFilterMode = body.groupFilterMode;
+      } else if (body.groupFilterMode !== undefined) {
+        res.status(400).json({
+          success: false,
+          error: 'Modo de filtro de grupos no válido.',
+        });
+        return;
+      }
+      if (body.allowedGroups !== undefined) {
+        if (!Array.isArray(body.allowedGroups)) {
+          res.status(400).json({ success: false, error: 'allowedGroups debe ser un arreglo.' });
+          return;
+        }
+        patch.allowedGroups = sanitizeGroupIdList(body.allowedGroups);
+      }
+      if (body.blockedGroups !== undefined) {
+        if (!Array.isArray(body.blockedGroups)) {
+          res.status(400).json({ success: false, error: 'blockedGroups debe ser un arreglo.' });
+          return;
+        }
+        patch.blockedGroups = sanitizeGroupIdList(body.blockedGroups);
+      }
+      if (Object.keys(patch).length === 0) {
+        res.status(400).json({
+          success: false,
+          error: 'No se recibieron cambios válidos para los permisos de grupos.',
+        });
+        return;
+      }
+      updatedSettings = sqliteStore.updateSettings(patch);
+      logSummary =
+        updatedSettings.groupFilterMode === 'only_allowed'
+          ? `Filtro de grupos: solo permitidos (${updatedSettings.allowedGroups.length}).`
+          : `Filtro de grupos: todos excepto bloqueados (${updatedSettings.blockedGroups.length}).`;
+    }
+
+    sqliteStore.addLog({
+      level: 'info',
+      source: 'panel',
+      summary: logSummary,
+    });
+
+    const snapshot = await botManager.listParticipatingGroups(false);
+    res.json({
+      success: true,
+      ...snapshot,
+      settings: updatedSettings,
+    });
+  } catch (err: any) {
+    res.status(400).json({
+      success: false,
+      error: err?.message || 'No se pudieron actualizar los permisos de grupos.',
+    });
+  }
+});
+
 // --- Wallpaper Resolver (pin.it / Pinterest / direct image) ---
 
 app.get('/api/wallpaper/resolve', async (req, res) => {
@@ -468,7 +567,7 @@ app.get('/api/wallpaper/resolve', async (req, res) => {
 // --- Graceful SQLite Flush on Shutdown ---
 
 const handleShutdown = () => {
-  sqliteStore.flushNow();
+  sqliteStore.flushNow(true);
   process.exit(0);
 };
 process.on('SIGINT', handleShutdown);

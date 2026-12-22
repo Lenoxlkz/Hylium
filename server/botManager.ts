@@ -3,7 +3,7 @@ import * as Baileys from '@whiskeysockets/baileys';
 import type { WASocket, AuthenticationState } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
-import { sqliteStore, BotCommandRecord, BotLogRecord } from './db.js';
+import { sqliteStore, BotCommandRecord, BotLogRecord, GroupFilterMode } from './db.js';
 import { useSQLiteAuthState } from './sqliteAuthState.js';
 import { MAX_INLINE_MEDIA_MB, beginMediaUpload } from './chunkedDownload.js';
 import {
@@ -127,6 +127,61 @@ export interface BotPublicStatus {
   diagnostics: ReturnType<typeof sqliteStore.getDatabaseDiagnostics>;
 }
 
+export interface BotGroupInfo {
+  id: string;
+  subject: string;
+  participantsCount: number;
+  isAdmin: boolean;
+  isBotSuperAdmin: boolean;
+  announce: boolean;
+  restrict: boolean;
+  creation?: number;
+  allowed: boolean;
+}
+
+export interface BotGroupsSnapshot {
+  connected: boolean;
+  account: BotPublicStatus['connectedUser'];
+  groups: BotGroupInfo[];
+  updatedAt: number | null;
+  groupFilterMode: GroupFilterMode;
+  allowedGroups: string[];
+  blockedGroups: string[];
+  replyInGroups: boolean;
+  replyOthers: boolean;
+  error?: string;
+}
+
+function extractMessageTimestampMs(msg: any): number | null {
+  const raw = msg?.messageTimestamp;
+  if (raw === null || raw === undefined) return null;
+  let value: number;
+  if (typeof raw === 'number') {
+    value = raw;
+  } else if (typeof raw === 'string') {
+    value = Number(raw);
+  } else if (typeof raw === 'object') {
+    if (typeof raw.toNumber === 'function') {
+      value = raw.toNumber();
+    } else if (typeof raw.low === 'number') {
+      const high = typeof raw.high === 'number' ? raw.high : 0;
+      value = Number(raw.low) + Number(high) * 0x100000000;
+    } else {
+      return null;
+    }
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(value) || value <= 0) return null;
+  // WhatsApp timestamps are Unix seconds; guard if already in milliseconds
+  return value > 1e12 ? Math.round(value) : Math.round(value * 1000);
+}
+
+function normalizePhoneDigits(jid?: string | null): string {
+  if (!jid || typeof jid !== 'string') return '';
+  return jid.split(':')[0].split('@')[0].replace(/\D/g, '');
+}
+
 function formatUptime(secondsTotal: number): string {
   const s = Math.max(0, Math.floor(secondsTotal));
   const d = Math.floor(s / 86400);
@@ -165,6 +220,11 @@ class BotManager {
   private pairingExpireTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
   private sentMessageIds = new Set<string>();
+  private seenMessageIds = new Set<string>();
+  private cachedGroups: Array<Omit<BotGroupInfo, 'allowed'>> = [];
+  private groupsUpdatedAt: number | null = null;
+  private groupsFetchInFlight: Promise<void> | null = null;
+  private static readonly MAX_COMMAND_AGE_MS = 90_000;
   private spotifyAlbumSessions = new Map<
     string,
     {
@@ -278,6 +338,9 @@ class BotManager {
         this.sock.ev.removeAllListeners('connection.update');
         this.sock.ev.removeAllListeners('creds.update');
         this.sock.ev.removeAllListeners('messages.upsert');
+        this.sock.ev.removeAllListeners('groups.upsert');
+        this.sock.ev.removeAllListeners('groups.update');
+        this.sock.ev.removeAllListeners('group-participants.update');
         this.sock.end(undefined);
       } catch {
         // Ignore close errors
@@ -365,6 +428,9 @@ class BotManager {
       this.connectedUser = null;
       this.connectedAt = null;
       this.lastLatencyMs = null;
+      this.cachedGroups = [];
+      this.groupsUpdatedAt = null;
+      this.seenMessageIds.clear();
       this.statusMessage = 'Sesión desvinculada y credenciales purgadas de SQLite.';
       sqliteStore.addLog({
         level: 'warn',
@@ -454,11 +520,11 @@ class BotManager {
       }
     });
 
-    // Listen to incoming WhatsApp messages for commands
-    sock.ev.on('messages.upsert', async (upsert: any) => {
+    // Listen to incoming WhatsApp messages for commands without blocking the batch on slow downloads
+    sock.ev.on('messages.upsert', (upsert: any) => {
       if (!upsert || upsert.type !== 'notify' || !Array.isArray(upsert.messages)) return;
       for (const msg of upsert.messages) {
-        await this.handleIncomingMessage(sock, msg).catch((err) => {
+        this.handleIncomingMessage(sock, msg).catch((err) => {
           sqliteStore.addLog({
             level: 'error',
             source: 'whatsapp',
@@ -466,6 +532,41 @@ class BotManager {
           });
         });
       }
+    });
+
+    // Keep participating groups cache fresh when bot joins, leaves, or group metadata changes
+    sock.ev.on('groups.upsert', () => {
+      this.groupsUpdatedAt = null;
+    });
+    sock.ev.on('groups.update', (updates: any[]) => {
+      if (!Array.isArray(updates) || updates.length === 0) return;
+      let mutated = false;
+      for (const u of updates) {
+        if (!u?.id) continue;
+        const target = this.cachedGroups.find((g) => g.id === u.id);
+        if (target) {
+          if (typeof u.subject === 'string' && u.subject.trim()) {
+            target.subject = u.subject.trim();
+            mutated = true;
+          }
+          if (typeof u.announce === 'boolean') {
+            target.announce = u.announce;
+            mutated = true;
+          }
+          if (typeof u.restrict === 'boolean') {
+            target.restrict = u.restrict;
+            mutated = true;
+          }
+        } else {
+          this.groupsUpdatedAt = null;
+        }
+      }
+      if (mutated) {
+        this.cachedGroups.sort((a, b) => a.subject.localeCompare(b.subject, 'es', { sensitivity: 'base' }));
+      }
+    });
+    sock.ev.on('group-participants.update', () => {
+      this.groupsUpdatedAt = null;
     });
 
     // Promise that resolves when pairing code is generated (if pairingPhone is passed)
@@ -714,6 +815,13 @@ class BotManager {
 
           // Measure initial live latency cleanly
           this.measureLatency().catch(() => {});
+
+          // Pre-warm participating groups cache shortly after open
+          setTimeout(() => {
+            if (this.status === 'connected' && this.sock === sock) {
+              this.refreshParticipatingGroups(true).catch(() => {});
+            }
+          }, 1500);
         }
 
         if (connection === 'close') {
@@ -1042,6 +1150,181 @@ class BotManager {
       const firstKey = this.sentMessageIds.values().next().value;
       if (firstKey) this.sentMessageIds.delete(firstKey);
     }
+  }
+
+  private markMessageSeen(msgId?: string): boolean {
+    if (!msgId) return false;
+    if (this.seenMessageIds.has(msgId)) return true;
+    this.seenMessageIds.add(msgId);
+    if (this.seenMessageIds.size > 3000) {
+      const firstKey = this.seenMessageIds.values().next().value;
+      if (firstKey) this.seenMessageIds.delete(firstKey);
+    }
+    return false;
+  }
+
+  private canProcessIncomingMessage(params: {
+    remoteJid: string;
+    isFromMe: boolean;
+    isGroup: boolean;
+    isPermissionsCmd: boolean;
+    msgTsMs: number | null;
+  }): boolean {
+    const { remoteJid, isFromMe, isGroup, isPermissionsCmd, msgTsMs } = params;
+    const settings = sqliteStore.getSettings();
+    const cutoffs = sqliteStore.getPermissionCutoffs();
+    const now = Date.now();
+
+    // Always drop stale/offline-backlog messages (older than 90s or before current connection)
+    if (msgTsMs !== null) {
+      if (now - msgTsMs > BotManager.MAX_COMMAND_AGE_MS) {
+        return false;
+      }
+      if (this.connectedAt && msgTsMs + 10_000 < this.connectedAt) {
+        return false;
+      }
+    }
+
+    if (isFromMe) {
+      // Owner can always manage !permisos (prevents self-lockout if replySelf is off)
+      if (isPermissionsCmd) return true;
+      if (!settings.replySelf) return false;
+      if (msgTsMs !== null && cutoffs.replySelf > 0 && msgTsMs + 1000 < cutoffs.replySelf) {
+        return false;
+      }
+      return true;
+    }
+
+    // Third-party users cannot run !permisos
+    if (isPermissionsCmd) return false;
+    if (!settings.replyOthers) return false;
+    if (isGroup && !settings.replyInGroups) return false;
+    if (!isGroup && !settings.replyInPrivate) return false;
+    if (isGroup && !sqliteStore.isGroupAllowed(remoteJid, settings)) return false;
+
+    // Enforce cutoff timestamps so messages sent while paused/blocked never execute on resume
+    const effectiveCutoff = Math.max(
+      cutoffs.replyOthers,
+      isGroup
+        ? Math.max(
+            cutoffs.replyInGroups,
+            cutoffs.groupsGlobal,
+            cutoffs.groups[remoteJid] || 0
+          )
+        : cutoffs.replyInPrivate
+    );
+    if (msgTsMs !== null && effectiveCutoff > 0 && msgTsMs + 1000 < effectiveCutoff) {
+      return false;
+    }
+
+    return true;
+  }
+
+  private async refreshParticipatingGroups(force = false): Promise<void> {
+    if (!this.sock || this.status !== 'connected') {
+      return;
+    }
+    const cacheAgeMs = this.groupsUpdatedAt ? Date.now() - this.groupsUpdatedAt : Infinity;
+    if (!force && cacheAgeMs < 20_000 && this.cachedGroups.length > 0) {
+      return;
+    }
+    if (this.groupsFetchInFlight) {
+      return this.groupsFetchInFlight;
+    }
+
+    const activeSock = this.sock;
+    const task = (async () => {
+      const rawMap: Record<string, any> = await Promise.race([
+        activeSock.groupFetchAllParticipating(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Tiempo agotado al consultar los grupos de WhatsApp.')), 12_000)
+        ),
+      ]);
+
+      const selfPhone = normalizePhoneDigits(activeSock.user?.id || '');
+      const selfLid = normalizePhoneDigits((activeSock.user as any)?.lid || '');
+
+      const parsed: Array<Omit<BotGroupInfo, 'allowed'>> = [];
+      for (const [jid, meta] of Object.entries(rawMap || {})) {
+        if (!jid || !jid.endsWith('@g.us') || !meta) continue;
+        const participants: any[] = Array.isArray(meta.participants) ? meta.participants : [];
+        let isAdmin = false;
+        let isBotSuperAdmin = false;
+        for (const p of participants) {
+          const pId = normalizePhoneDigits(p?.id);
+          const pLid = normalizePhoneDigits(p?.lid);
+          const pPhone = normalizePhoneDigits(p?.phoneNumber);
+          const isSelf =
+            (selfPhone && (pId === selfPhone || pPhone === selfPhone)) ||
+            (selfLid && (pId === selfLid || pLid === selfLid));
+          if (isSelf) {
+            if (p?.admin === 'superadmin') {
+              isAdmin = true;
+              isBotSuperAdmin = true;
+            } else if (p?.admin === 'admin') {
+              isAdmin = true;
+            }
+            break;
+          }
+        }
+
+        parsed.push({
+          id: jid,
+          subject: String(meta.subject || 'Grupo sin nombre').trim() || 'Grupo sin nombre',
+          participantsCount: participants.length || Number(meta.size || 0),
+          isAdmin,
+          isBotSuperAdmin,
+          announce: Boolean(meta.announce),
+          restrict: Boolean(meta.restrict),
+          creation: typeof meta.creation === 'number' ? meta.creation : undefined,
+        });
+      }
+
+      parsed.sort((a, b) => a.subject.localeCompare(b.subject, 'es', { sensitivity: 'base' }));
+      this.cachedGroups = parsed;
+      this.groupsUpdatedAt = Date.now();
+    })();
+
+    this.groupsFetchInFlight = task;
+    try {
+      await task;
+    } finally {
+      if (this.groupsFetchInFlight === task) {
+        this.groupsFetchInFlight = null;
+      }
+    }
+  }
+
+  async listParticipatingGroups(forceRefresh = false): Promise<BotGroupsSnapshot> {
+    await this.init();
+    const settings = sqliteStore.getSettings();
+    let error: string | undefined;
+
+    if (this.sock && this.status === 'connected') {
+      try {
+        await this.refreshParticipatingGroups(forceRefresh);
+      } catch (err: any) {
+        error = err?.message || 'No se pudieron obtener los grupos de WhatsApp.';
+      }
+    }
+
+    const groups: BotGroupInfo[] = this.cachedGroups.map((g) => ({
+      ...g,
+      allowed: sqliteStore.isGroupAllowed(g.id, settings),
+    }));
+
+    return {
+      connected: this.status === 'connected' && Boolean(this.sock),
+      account: this.connectedUser,
+      groups,
+      updatedAt: this.groupsUpdatedAt,
+      groupFilterMode: settings.groupFilterMode,
+      allowedGroups: settings.allowedGroups,
+      blockedGroups: settings.blockedGroups,
+      replyInGroups: settings.replyInGroups,
+      replyOthers: settings.replyOthers,
+      ...(error ? { error } : {}),
+    };
   }
 
   private matchCommand(rawText: string): {
@@ -1387,19 +1670,33 @@ class BotManager {
     }
   }
 
-  private formatPermissionsSummary(prefix: string): string {
+  private formatPermissionsSummary(prefix: string, remoteJid?: string): string {
     const s = sqliteStore.getSettings();
     const badge = (v: boolean) => (v ? '✅ `ON`' : '⚠️ `OFF`');
+    const isGroup = Boolean(remoteJid && remoteJid.endsWith('@g.us'));
+    const groupFilterText =
+      s.groupFilterMode === 'only_allowed'
+        ? `Solo permitidos (${s.allowedGroups.length})`
+        : s.blockedGroups.length > 0
+        ? `Todos (${s.blockedGroups.length} bloqueado${s.blockedGroups.length === 1 ? '' : 's'})`
+        : 'Todos permitidos';
+    const currentGroupLine =
+      isGroup && remoteJid
+        ? `│ Este grupo: ${badge(sqliteStore.isGroupAllowed(remoteJid, s))}\n`
+        : '';
     return (
       `✦ *Permisos del Bot*\n` +
       `│ Otros usuarios: ${badge(s.replyOthers)}\n` +
       `│ Grupos: ${badge(s.replyInGroups)}\n` +
+      `│ Filtro grupos: \`${groupFilterText}\`\n` +
+      currentGroupLine +
       `│ Chats privados: ${badge(s.replyInPrivate)}\n` +
       `│ Mensajes propios: ${badge(s.replySelf)}\n` +
       `──────────────\n` +
       `▸ *Cambiar* _(solo propietario):_\n` +
       `• \`${prefix}permisos otros on/off\`\n` +
       `• \`${prefix}permisos grupos on/off\`\n` +
+      `• \`${prefix}permisos grupo on/off\` _(este grupo)_\n` +
       `• \`${prefix}permisos privado on/off\`\n` +
       `• \`${prefix}permisos propios on/off\`\n` +
       `↳ _Atajo público:_ \`${prefix}publico on/off\``
@@ -1409,7 +1706,8 @@ class BotManager {
   private applyPermissionCommand(
     argsRaw: string,
     invokedTrigger: string,
-    prefix: string
+    prefix: string,
+    remoteJid?: string
   ): { text: string; changed: boolean } {
     const tokens = argsRaw
       .trim()
@@ -1423,7 +1721,7 @@ class BotManager {
     }
 
     if (tokens.length === 0) {
-      return { text: this.formatPermissionsSummary(prefix), changed: false };
+      return { text: this.formatPermissionsSummary(prefix, remoteJid), changed: false };
     }
 
     if (tokens.length < 2) {
@@ -1431,8 +1729,42 @@ class BotManager {
         text:
           `⚠️ *Formato incompleto*\n` +
           `│ Uso: \`${prefix}permisos <alcance> <on|off>\`\n\n` +
-          this.formatPermissionsSummary(prefix),
+          this.formatPermissionsSummary(prefix, remoteJid),
         changed: false,
+      };
+    }
+
+    const stateToken = tokens[1];
+    const value =
+      stateToken === 'on' || stateToken === 'si' || stateToken === 'sí' || stateToken === 'activar' || stateToken === '1'
+        ? true
+        : stateToken === 'off' || stateToken === 'no' || stateToken === 'desactivar' || stateToken === '0'
+        ? false
+        : null;
+
+    // Per-group toggle for the current chat: !permisos grupo on/off
+    if (tokens[0] === 'grupo' || tokens[0] === 'estegrupo') {
+      if (!remoteJid || !remoteJid.endsWith('@g.us')) {
+        return {
+          text: `⚠️ *Solo en grupos*\n│ Ejecuta \`${prefix}permisos grupo on/off\` dentro de un grupo.`,
+          changed: false,
+        };
+      }
+      if (value === null) {
+        return {
+          text:
+            `❌ *Opción no válida*\n` +
+            `│ Usa: \`${prefix}permisos grupo <on|off>\``,
+          changed: false,
+        };
+      }
+      sqliteStore.setGroupPermission(remoteJid, value);
+      return {
+        text:
+          `✅ *Permiso de este grupo actualizado*\n` +
+          `│ Estado: \`${value ? 'ON' : 'OFF'}\`\n\n` +
+          this.formatPermissionsSummary(prefix, remoteJid),
+        changed: true,
       };
     }
 
@@ -1441,7 +1773,6 @@ class BotManager {
       terceros: 'replyOthers',
       publico: 'replyOthers',
       grupos: 'replyInGroups',
-      grupo: 'replyInGroups',
       privado: 'replyInPrivate',
       privados: 'replyInPrivate',
       dm: 'replyInPrivate',
@@ -1456,19 +1787,12 @@ class BotManager {
     };
 
     const key = scopeMap[tokens[0]];
-    const stateToken = tokens[1];
-    const value =
-      stateToken === 'on' || stateToken === 'si' || stateToken === 'sí' || stateToken === 'activar' || stateToken === '1'
-        ? true
-        : stateToken === 'off' || stateToken === 'no' || stateToken === 'desactivar' || stateToken === '0'
-        ? false
-        : null;
 
     if (!key || value === null) {
       return {
         text:
           `❌ *Opción no válida*\n` +
-          `│ Usa: \`${prefix}permisos <otros|grupos|privado|propios> <on|off>\``,
+          `│ Usa: \`${prefix}permisos <otros|grupos|grupo|privado|propios> <on|off>\``,
         changed: false,
       };
     }
@@ -1478,7 +1802,7 @@ class BotManager {
       text:
         `✅ *Permiso actualizado*\n` +
         `│ ${labelMap[key]}: \`${value ? 'ON' : 'OFF'}\`\n\n` +
-        this.formatPermissionsSummary(prefix),
+        this.formatPermissionsSummary(prefix, remoteJid),
       changed: true,
     };
   }
@@ -2919,6 +3243,7 @@ class BotManager {
     const settings = sqliteStore.getSettings();
     const isFromMe = Boolean(msg.key.fromMe);
     const isGroup = remoteJid.endsWith('@g.us');
+    const msgTsMs = extractMessageTimestampMs(msg);
 
     const body: string =
       msg.message.conversation ||
@@ -2936,16 +3261,22 @@ class BotManager {
     // Plain comma-separated track number reply for an active Spotify album scan
     if (!trimmedBody.startsWith(settings.prefix)) {
       if (!/^\d{1,3}(?:\s*,\s*\d{1,3})*$/.test(trimmedBody)) return;
+      if (this.markMessageSeen(msgId)) return;
+
       const sessionKey = this.getSpotifySessionKey(remoteJid, senderRaw);
       const activeAlbum = this.getActiveSpotifyAlbumSession(sessionKey);
       if (!activeAlbum) return;
 
-      if (isFromMe) {
-        if (!settings.replySelf) return;
-      } else {
-        if (!settings.replyOthers) return;
-        if (isGroup && !settings.replyInGroups) return;
-        if (!isGroup && !settings.replyInPrivate) return;
+      if (
+        !this.canProcessIncomingMessage({
+          remoteJid,
+          isFromMe,
+          isGroup,
+          isPermissionsCmd: false,
+          msgTsMs,
+        })
+      ) {
+        return;
       }
 
       const spCmd = sqliteStore
@@ -2968,24 +3299,26 @@ class BotManager {
       return;
     }
 
+    // Deduplicate command candidates immediately BEFORE any async work or early return
+    if (this.markMessageSeen(msgId)) return;
+
     const matched = this.matchCommand(body);
     if (!matched) return;
 
     const triggerKey = matched.cmd.trigger.toLowerCase();
     const isPermissionsCmd = matched.cmd.type === 'system' && triggerKey === 'permisos';
 
-    // Permission enforcement:
-    // - Owner can always manage !permisos (prevents self-lockout if replySelf is off)
-    // - Others are strictly gated by replyOthers / replyInGroups / replyInPrivate
-    if (isFromMe) {
-      if (!settings.replySelf && !isPermissionsCmd) {
-        return;
-      }
-    } else {
-      if (isPermissionsCmd) return;
-      if (!settings.replyOthers) return;
-      if (isGroup && !settings.replyInGroups) return;
-      if (!isGroup && !settings.replyInPrivate) return;
+    // Unified permission + per-group + staleness + resume-cutoff enforcement
+    if (
+      !this.canProcessIncomingMessage({
+        remoteJid,
+        isFromMe,
+        isGroup,
+        isPermissionsCmd,
+        msgTsMs,
+      })
+    ) {
+      return;
     }
 
     if (isPermissionsCmd) {
@@ -2993,7 +3326,8 @@ class BotManager {
       const result = this.applyPermissionCommand(
         matched.args,
         matched.invokedTrigger,
-        settings.prefix
+        settings.prefix,
+        remoteJid
       );
       const sent = await sock.sendMessage(remoteJid, { text: result.text }, { quoted: msg });
       this.trackSentMessage(sent);

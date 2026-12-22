@@ -18,6 +18,7 @@ import {
   NeumorphicSwitch,
   LiquidBlobSwitch,
 } from './ui/TactileSwitches';
+import { GroupsPermissionPanel } from './GroupsPermissionPanel';
 
 interface SettingsTabProps {
   settings: BotSettings;
@@ -466,6 +467,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Per-group WhatsApp allow/deny selector */}
+      <GroupsPermissionPanel
+        settings={settings}
+        botStatus={botStatus}
+        onSettingsSaved={onSettingsSaved}
+      />
 
       {/* Android Termux + Caddy + Tunnel + GitHub Deployment Guide */}
       <div className="glass-panel border rounded-3xl p-5 sm:p-6 shadow-[0_25px_60px_rgba(0,0,0,0.5)] space-y-4">

@@ -75,6 +75,35 @@ export interface BotLogRecord {
   createdAt: number;
 }
 
+export type GroupFilterMode = 'all_except_blocked' | 'only_allowed';
+
+export interface BotGroupInfo {
+  id: string;
+  subject: string;
+  participantsCount: number;
+  isAdmin: boolean;
+  isBotSuperAdmin: boolean;
+  announce: boolean;
+  restrict: boolean;
+  creation?: number;
+  allowed: boolean;
+}
+
+export interface BotGroupsResponse {
+  success: boolean;
+  connected: boolean;
+  account: BotPublicStatus['connectedUser'];
+  groups: BotGroupInfo[];
+  updatedAt: number | null;
+  groupFilterMode: GroupFilterMode;
+  allowedGroups: string[];
+  blockedGroups: string[];
+  replyInGroups: boolean;
+  replyOthers: boolean;
+  settings?: BotSettings;
+  error?: string;
+}
+
 export interface BotSettings {
   botName: string;
   prefix: '!' | '/';
@@ -82,6 +111,9 @@ export interface BotSettings {
   replyOthers: boolean;
   replyInGroups: boolean;
   replyInPrivate: boolean;
+  groupFilterMode: GroupFilterMode;
+  allowedGroups: string[];
+  blockedGroups: string[];
   autoReconnect: boolean;
   maxLogs: number;
   publicTunnelUrl: string;

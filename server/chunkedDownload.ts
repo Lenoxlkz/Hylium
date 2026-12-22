@@ -282,7 +282,10 @@ export function resolveBestTempDir(forceRefresh = false): string {
     initialOsTmpDir = os.tmpdir();
   }
   if (activeTempDirCache && !forceRefresh && fs.existsSync(activeTempDirCache)) {
-    return activeTempDirCache;
+    const cachedFree = getFreeBytesForDir(activeTempDirCache);
+    if (cachedFree === -1 || cachedFree >= 64 * 1024 * 1024) {
+      return activeTempDirCache;
+    }
   }
 
   const uniqueCandidates = getTempCandidates().map((c) => c.dir);
@@ -634,7 +637,7 @@ async function downloadSingleStreamToFile(
       if (!space.ok) {
         res.body.cancel().catch(() => {});
         throw new Error(
-          `Espacio insuficiente en disco (${space.checkedDir || targetDir}) para descargar ${formatMb(contentLen)} MB` +
+          `Espacio insuficiente en el volumen del servidor (${space.checkedDir || targetDir}) para descargar ${formatMb(contentLen)} MB` +
             (space.freeBytes ? ` (${formatMb(space.freeBytes)} MB libres).` : '.')
         );
       }
@@ -788,7 +791,7 @@ export async function downloadToFileChunked(
     const space = checkDiskSpaceForBytes(targetDir, probe.totalBytes);
     if (!space.ok) {
       throw new Error(
-        `Espacio insuficiente en disco (${space.checkedDir || targetDir}) para descargar ${formatMb(probe.totalBytes)} MB` +
+        `Espacio insuficiente en el volumen del servidor (${space.checkedDir || targetDir}) para descargar ${formatMb(probe.totalBytes)} MB` +
           (space.freeBytes ? ` (${formatMb(space.freeBytes)} MB libres).` : '.')
       );
     }

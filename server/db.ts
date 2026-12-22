@@ -49,6 +49,17 @@ export interface BotLogRecord {
   createdAt: number;
 }
 
+export type GroupFilterMode = 'all_except_blocked' | 'only_allowed';
+
+export interface PermissionCutoffs {
+  replySelf: number;
+  replyOthers: number;
+  replyInGroups: number;
+  replyInPrivate: number;
+  groupsGlobal: number;
+  groups: Record<string, number>;
+}
+
 export interface BotSettings {
   botName: string;
   prefix: '!' | '/';
@@ -56,9 +67,55 @@ export interface BotSettings {
   replyOthers: boolean;
   replyInGroups: boolean;
   replyInPrivate: boolean;
+  groupFilterMode: GroupFilterMode;
+  allowedGroups: string[];
+  blockedGroups: string[];
   autoReconnect: boolean;
   maxLogs: number;
   publicTunnelUrl: string;
+}
+
+const GROUP_JID_RE = /^\d[\d-]{3,}@g\.us$/;
+
+export function normalizeGroupJid(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!GROUP_JID_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function sanitizeGroupIdList(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  for (const item of input) {
+    const valid = normalizeGroupJid(item);
+    if (valid) {
+      seen.add(valid);
+      if (seen.size >= 500) break;
+    }
+  }
+  return Array.from(seen);
+}
+
+function parseGroupIdListJson(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    return sanitizeGroupIdList(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function computeGroupAllowed(
+  groupJid: string,
+  mode: GroupFilterMode,
+  allowedGroups: string[],
+  blockedGroups: string[]
+): boolean {
+  if (mode === 'only_allowed') {
+    return allowedGroups.includes(groupJid);
+  }
+  return !blockedGroups.includes(groupJid);
 }
 
 class LocalSqliteStore {
@@ -68,6 +125,10 @@ class LocalSqliteStore {
   private flushTimer: NodeJS.Timeout | null = null;
   private isDirty = false;
   private lastWriteError: string | null = null;
+  private flushBackoffMs = 0;
+  private nextAllowedFlushAt = 0;
+  private lastFlushLogAt = 0;
+  private consecutiveFlushFailures = 0;
   private logListeners = new Set<(log: BotLogRecord) => void>();
 
   constructor() {
@@ -107,7 +168,7 @@ class LocalSqliteStore {
 
       this.runMigrations();
       this.seedDefaults();
-      this.flushNow();
+      this.flushNow(true);
     })();
 
     return this.initPromise;
@@ -199,6 +260,17 @@ class LocalSqliteStore {
       replyOthers: 'true',
       replyInGroups: 'true',
       replyInPrivate: 'true',
+      groupFilterMode: 'all_except_blocked',
+      allowedGroups: '[]',
+      blockedGroups: '[]',
+      permissionCutoffs: JSON.stringify({
+        replySelf: 0,
+        replyOthers: 0,
+        replyInGroups: 0,
+        replyInPrivate: 0,
+        groupsGlobal: 0,
+        groups: {},
+      }),
       autoReconnect: 'true',
       maxLogs: '300',
       publicTunnelUrl: '',
@@ -521,29 +593,83 @@ class LocalSqliteStore {
   scheduleFlush(): void {
     this.isDirty = true;
     if (this.flushTimer) return;
+    const now = Date.now();
+    const delayMs = this.nextAllowedFlushAt > now ? Math.max(150, this.nextAllowedFlushAt - now) : 150;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       this.flushNow();
-    }, 150);
+    }, delayMs);
+    this.flushTimer.unref?.();
   }
 
-  flushNow(): void {
+  private flushMutation(): void {
+    this.isDirty = true;
+    if (this.nextAllowedFlushAt > Date.now()) {
+      this.scheduleFlush();
+    } else {
+      this.flushNow(true);
+    }
+  }
+
+  flushNow(force = false): void {
     if (!this.db) return;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
+    const now = Date.now();
+    if (!force && !this.isDirty && fs.existsSync(this.dbPath)) {
+      return;
+    }
+    if (!force && this.nextAllowedFlushAt > now) {
+      this.scheduleFlush();
+      return;
+    }
+    const tmpPath = `${this.dbPath}.tmp`;
     try {
       const data = this.db.export();
       const buffer = Buffer.from(data);
-      const tmpPath = `${this.dbPath}.tmp`;
       fs.writeFileSync(tmpPath, buffer);
       fs.renameSync(tmpPath, this.dbPath);
+      if (this.consecutiveFlushFailures > 0) {
+        console.log(
+          `[SQLite] Escritura recuperada tras ${this.consecutiveFlushFailures} reintento(s).`
+        );
+      }
       this.isDirty = false;
       this.lastWriteError = null;
+      this.flushBackoffMs = 0;
+      this.nextAllowedFlushAt = 0;
+      this.consecutiveFlushFailures = 0;
     } catch (err: any) {
-      this.lastWriteError = err?.message || 'Error escribiendo archivo SQLite';
-      console.error('[SQLite] Flush error:', err);
+      try {
+        if (fs.existsSync(tmpPath)) {
+          fs.unlinkSync(tmpPath);
+        }
+      } catch {
+        // Ignore cleanup failure
+      }
+      this.isDirty = true;
+      this.consecutiveFlushFailures += 1;
+      this.flushBackoffMs = Math.min(60_000, this.flushBackoffMs ? this.flushBackoffMs * 2 : 5_000);
+      this.nextAllowedFlushAt = now + this.flushBackoffMs;
+      const code = err?.code ? String(err.code) : '';
+      const msg = err?.message || 'Error escribiendo archivo SQLite';
+      this.lastWriteError = msg;
+
+      if (this.consecutiveFlushFailures === 1 || now - this.lastFlushLogAt >= 30_000) {
+        this.lastFlushLogAt = now;
+        const hint =
+          code === 'ENOSPC'
+            ? ' (volumen compartido del host sin espacio libre; tu cuota puede seguir libre)'
+            : '';
+        console.warn(
+          `[SQLite] Flush pospuesto (${code || msg})${hint} · reintento en ${Math.round(
+            this.flushBackoffMs / 1000
+          )}s`
+        );
+      }
+      this.scheduleFlush();
     }
   }
 
@@ -635,7 +761,7 @@ class LocalSqliteStore {
     );
     stmt.run([serialized, Date.now()]);
     stmt.free();
-    this.flushNow();
+    this.flushMutation();
   }
 
   getAuthKeyRaw(category: string, keyId: string): string | null {
@@ -673,7 +799,7 @@ class LocalSqliteStore {
   clearAllAuth(): void {
     const db = this.ensureDb();
     db.run('DELETE FROM auth_creds; DELETE FROM auth_keys;');
-    this.flushNow();
+    this.flushMutation();
   }
 
   // --- Commands CRUD ---
@@ -755,7 +881,7 @@ class LocalSqliteStore {
           input.id,
         ]);
         upd.free();
-        this.flushNow();
+        this.flushMutation();
         const updated = this.listCommands().find((c) => c.id === input.id);
         if (updated) return updated;
       }
@@ -783,7 +909,7 @@ class LocalSqliteStore {
       now,
     ]);
     ins.free();
-    this.flushNow();
+    this.flushMutation();
 
     const created = this.listCommands().find((c) => c.id === newId);
     if (!created) throw new Error('No se pudo guardar el comando en SQLite.');
@@ -795,7 +921,7 @@ class LocalSqliteStore {
     const stmt = db.prepare('UPDATE commands SET enabled = ?, updated_at = ? WHERE id = ?');
     stmt.run([enabled ? 1 : 0, Date.now(), id]);
     stmt.free();
-    this.flushNow();
+    this.flushMutation();
     return this.listCommands().find((c) => c.id === id) || null;
   }
 
@@ -817,7 +943,7 @@ class LocalSqliteStore {
     const stmt = db.prepare('DELETE FROM commands WHERE id = ?');
     stmt.run([id]);
     stmt.free();
-    this.flushNow();
+    this.flushMutation();
     return true;
   }
 
@@ -840,15 +966,117 @@ class LocalSqliteStore {
       replyOthers: map.replyOthers !== 'false',
       replyInGroups: map.replyInGroups !== 'false',
       replyInPrivate: map.replyInPrivate !== 'false',
+      groupFilterMode: map.groupFilterMode === 'only_allowed' ? 'only_allowed' : 'all_except_blocked',
+      allowedGroups: parseGroupIdListJson(map.allowedGroups),
+      blockedGroups: parseGroupIdListJson(map.blockedGroups),
       autoReconnect: map.autoReconnect !== 'false',
       maxLogs: Math.max(50, Math.min(2000, Number(map.maxLogs) || 300)),
       publicTunnelUrl: map.publicTunnelUrl || '',
     };
   }
 
+  getPermissionCutoffs(): PermissionCutoffs {
+    const db = this.ensureDb();
+    const stmt = db.prepare("SELECT value FROM settings WHERE key = 'permissionCutoffs'");
+    let raw: string | null = null;
+    if (stmt.step()) {
+      const row = stmt.getAsObject() as { value?: string };
+      raw = row.value || null;
+    }
+    stmt.free();
+
+    const empty: PermissionCutoffs = {
+      replySelf: 0,
+      replyOthers: 0,
+      replyInGroups: 0,
+      replyInPrivate: 0,
+      groupsGlobal: 0,
+      groups: {},
+    };
+    if (!raw) return empty;
+
+    try {
+      const parsed = JSON.parse(raw) as Partial<PermissionCutoffs>;
+      const cleanGroups: Record<string, number> = {};
+      if (parsed.groups && typeof parsed.groups === 'object') {
+        for (const [jid, ts] of Object.entries(parsed.groups)) {
+          const validJid = normalizeGroupJid(jid);
+          if (validJid && typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+            cleanGroups[validJid] = Math.floor(ts);
+          }
+        }
+      }
+      return {
+        replySelf: Number.isFinite(Number(parsed.replySelf)) ? Math.max(0, Math.floor(Number(parsed.replySelf))) : 0,
+        replyOthers: Number.isFinite(Number(parsed.replyOthers)) ? Math.max(0, Math.floor(Number(parsed.replyOthers))) : 0,
+        replyInGroups: Number.isFinite(Number(parsed.replyInGroups)) ? Math.max(0, Math.floor(Number(parsed.replyInGroups))) : 0,
+        replyInPrivate: Number.isFinite(Number(parsed.replyInPrivate)) ? Math.max(0, Math.floor(Number(parsed.replyInPrivate))) : 0,
+        groupsGlobal: Number.isFinite(Number(parsed.groupsGlobal)) ? Math.max(0, Math.floor(Number(parsed.groupsGlobal))) : 0,
+        groups: cleanGroups,
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  private savePermissionCutoffs(cutoffs: PermissionCutoffs, now: number): void {
+    const db = this.ensureDb();
+    // Bound per-group cutoff entries to avoid unbounded growth
+    const entries = Object.entries(cutoffs.groups)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 500);
+    const bounded: PermissionCutoffs = {
+      ...cutoffs,
+      groups: Object.fromEntries(entries),
+    };
+    const stmt = db.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('permissionCutoffs', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    );
+    stmt.run([JSON.stringify(bounded), now]);
+    stmt.free();
+  }
+
+  isGroupAllowed(groupJid: string, existingSettings?: BotSettings): boolean {
+    const settings = existingSettings ?? this.getSettings();
+    return computeGroupAllowed(
+      groupJid,
+      settings.groupFilterMode,
+      settings.allowedGroups,
+      settings.blockedGroups
+    );
+  }
+
+  setGroupPermission(groupJid: string, allowed: boolean): BotSettings {
+    const valid = normalizeGroupJid(groupJid);
+    if (!valid) {
+      throw new Error('Identificador de grupo inválido.');
+    }
+    const current = this.getSettings();
+    if (current.groupFilterMode === 'only_allowed') {
+      const nextAllowed = new Set(current.allowedGroups);
+      if (allowed) {
+        nextAllowed.add(valid);
+      } else {
+        nextAllowed.delete(valid);
+      }
+      return this.updateSettings({ allowedGroups: Array.from(nextAllowed) });
+    }
+    const nextBlocked = new Set(current.blockedGroups);
+    if (allowed) {
+      nextBlocked.delete(valid);
+    } else {
+      nextBlocked.add(valid);
+    }
+    return this.updateSettings({ blockedGroups: Array.from(nextBlocked) });
+  }
+
   updateSettings(partial: Partial<BotSettings>): BotSettings {
     const db = this.ensureDb();
     const now = Date.now();
+    const prev = this.getSettings();
+    const cutoffs = this.getPermissionCutoffs();
+    let cutoffsChanged = false;
     const entries: Array<[string, string]> = [];
 
     if (typeof partial.botName === 'string' && partial.botName.trim()) {
@@ -858,17 +1086,74 @@ class LocalSqliteStore {
       entries.push(['prefix', partial.prefix]);
     }
     if (typeof partial.replySelf === 'boolean') {
+      if (!prev.replySelf && partial.replySelf) {
+        cutoffs.replySelf = now;
+        cutoffsChanged = true;
+      }
       entries.push(['replySelf', String(partial.replySelf)]);
     }
     if (typeof partial.replyOthers === 'boolean') {
+      if (!prev.replyOthers && partial.replyOthers) {
+        cutoffs.replyOthers = now;
+        cutoffsChanged = true;
+      }
       entries.push(['replyOthers', String(partial.replyOthers)]);
     }
     if (typeof partial.replyInGroups === 'boolean') {
+      if (!prev.replyInGroups && partial.replyInGroups) {
+        cutoffs.replyInGroups = now;
+        cutoffsChanged = true;
+      }
       entries.push(['replyInGroups', String(partial.replyInGroups)]);
     }
     if (typeof partial.replyInPrivate === 'boolean') {
+      if (!prev.replyInPrivate && partial.replyInPrivate) {
+        cutoffs.replyInPrivate = now;
+        cutoffsChanged = true;
+      }
       entries.push(['replyInPrivate', String(partial.replyInPrivate)]);
     }
+
+    const nextMode: GroupFilterMode =
+      partial.groupFilterMode === 'only_allowed' || partial.groupFilterMode === 'all_except_blocked'
+        ? partial.groupFilterMode
+        : prev.groupFilterMode;
+    const nextAllowed =
+      partial.allowedGroups !== undefined ? sanitizeGroupIdList(partial.allowedGroups) : prev.allowedGroups;
+    const nextBlocked =
+      partial.blockedGroups !== undefined ? sanitizeGroupIdList(partial.blockedGroups) : prev.blockedGroups;
+
+    if (partial.groupFilterMode !== undefined) {
+      entries.push(['groupFilterMode', nextMode]);
+    }
+    if (partial.allowedGroups !== undefined) {
+      entries.push(['allowedGroups', JSON.stringify(nextAllowed)]);
+    }
+    if (partial.blockedGroups !== undefined) {
+      entries.push(['blockedGroups', JSON.stringify(nextBlocked)]);
+    }
+
+    // Track cutoff timestamps whenever group permissions transition from blocked -> allowed
+    if (prev.groupFilterMode === 'only_allowed' && nextMode === 'all_except_blocked') {
+      cutoffs.groupsGlobal = now;
+      cutoffsChanged = true;
+    }
+
+    const touchedGroups = new Set<string>([
+      ...prev.allowedGroups,
+      ...prev.blockedGroups,
+      ...nextAllowed,
+      ...nextBlocked,
+    ]);
+    for (const jid of touchedGroups) {
+      const wasAllowed = computeGroupAllowed(jid, prev.groupFilterMode, prev.allowedGroups, prev.blockedGroups);
+      const isNowAllowed = computeGroupAllowed(jid, nextMode, nextAllowed, nextBlocked);
+      if (!wasAllowed && isNowAllowed) {
+        cutoffs.groups[jid] = now;
+        cutoffsChanged = true;
+      }
+    }
+
     if (typeof partial.autoReconnect === 'boolean') {
       entries.push(['autoReconnect', String(partial.autoReconnect)]);
     }
@@ -888,7 +1173,11 @@ class LocalSqliteStore {
       stmt.free();
     }
 
-    this.flushNow();
+    if (cutoffsChanged) {
+      this.savePermissionCutoffs(cutoffs, now);
+    }
+
+    this.flushMutation();
     return this.getSettings();
   }
 
@@ -985,7 +1274,7 @@ class LocalSqliteStore {
   clearLogs(): void {
     const db = this.ensureDb();
     db.run('DELETE FROM logs;');
-    this.flushNow();
+    this.flushMutation();
   }
 
   subscribeLogs(listener: (log: BotLogRecord) => void): () => void {
