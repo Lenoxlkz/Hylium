@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
+  createTempJobDir,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
   MAX_DOC_MEDIA_MB,
@@ -628,7 +629,7 @@ async function downloadPinterestVideo(
   }
 
   const hasFfmpeg = await checkBinary('ffmpeg', '-version');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hylium-pin-'));
+  const tmpDir = createTempJobDir('hylium-pin-');
   const outMp4 = path.join(tmpDir, 'video.mp4');
   let keepTmpDir = false;
 

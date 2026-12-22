@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
+  createTempJobDir,
   downloadBufferChunked,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
@@ -713,7 +714,7 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
           let lastCandErr: any = null;
 
           if (isSingle && spec.type === 'video') {
-            const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xv-'));
+            const jobDir = createTempJobDir('wa-xv-');
             let keepJobDir = false;
             try {
               const tmpMp4 = path.join(jobDir, 'v.mp4');
@@ -836,7 +837,7 @@ export async function downloadXMedia(rawInput: string): Promise<DownloadedXPost>
 
   // Optional fallback via yt-dlp for protected/age-gated posts when cookies are configured
   if (hasYtDlp) {
-    const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xyt-'));
+    const jobDir = createTempJobDir('wa-xyt-');
     let keepJobDir = false;
     try {
       const sourcePath = await runYtDlpX(target.url, jobDir, 'video');
@@ -919,7 +920,7 @@ export async function downloadXVoiceNote(rawInput: string): Promise<DownloadedXV
     throw new Error('Falta "ffmpeg" en el servidor para convertir el audio de X a Nota de Voz OGG/Opus.');
   }
 
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-xa-'));
+  const jobDir = createTempJobDir('wa-xa-');
   try {
     let sourcePath = '';
     let meta: XMeta = {

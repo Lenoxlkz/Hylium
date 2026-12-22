@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
+  createTempJobDir,
   downloadBufferChunked,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
@@ -881,7 +882,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
         const spec = specs[idx];
         try {
           if (isSingle && spec.type === 'video') {
-            const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-igv-'));
+            const jobDir = createTempJobDir('wa-igv-');
             let keepJobDir = false;
             try {
               const tmpMp4 = path.join(jobDir, 'v.mp4');
@@ -1005,7 +1006,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
           let seconds = spec.durationSeconds;
 
           if (spec.type === 'video' && hasFfmpeg && sharedMusicBuffer && spec.hasAudio === false) {
-            const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-igv-'));
+            const jobDir = createTempJobDir('wa-igv-');
             try {
               const tmpMp4 = path.join(jobDir, 'v.mp4');
               fs.writeFileSync(tmpMp4, videoBuffer);
@@ -1118,7 +1119,7 @@ export async function downloadInstagramMedia(rawInput: string): Promise<Download
 
   // Tier 3: Optional yt-dlp fallback when installed on the server
   if (hasYtDlp) {
-    const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-igyt-'));
+    const jobDir = createTempJobDir('wa-igyt-');
     let keepJobDir = false;
     try {
       const sourcePath = await runYtDlpInstagram(target.url, jobDir, 'video');
@@ -1203,7 +1204,7 @@ export async function downloadInstagramVoiceNote(rawInput: string): Promise<Down
     );
   }
 
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-iga-'));
+  const jobDir = createTempJobDir('wa-iga-');
   try {
     let sourcePath = '';
     let meta: InstagramMeta = {

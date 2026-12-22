@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  createTempJobDir,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
   MAX_DOC_MEDIA_MB,
@@ -910,7 +911,7 @@ export async function downloadTikTokVideo(rawInput: string): Promise<DownloadedT
     checkBinary(getYtDlpBinary(), '--version'),
   ]);
 
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-ttv-'));
+  const jobDir = createTempJobDir('wa-ttv-');
   let keepJobDir = false;
   try {
     let sourcePath = '';
@@ -1098,7 +1099,7 @@ export async function downloadTikTokVoiceNote(rawInput: string): Promise<Downloa
     throw new Error('Falta "ffmpeg" en el servidor para convertir el audio de TikTok a Nota de Voz OGG/Opus.');
   }
 
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-tta-'));
+  const jobDir = createTempJobDir('wa-tta-');
   try {
     let sourcePath = '';
     let meta: TikTokMeta = {

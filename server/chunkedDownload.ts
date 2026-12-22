@@ -7,6 +7,117 @@ export const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB per chunk
 export const DEFAULT_CHUNK_CONCURRENCY = 3;
 const MIN_SIZE_FOR_CHUNKED_BYTES = 6 * 1024 * 1024; // 6 MB threshold
 
+let activeTempDirCache: string | null = null;
+let initialOsTmpDir: string | null = null;
+
+function getFreeBytesForDir(dir: string): number {
+  try {
+    if (typeof fs.statfsSync !== 'function') return -1;
+    const stat = fs.statfsSync(dir);
+    const free = Number(stat.bavail) * Number(stat.bsize);
+    return Number.isFinite(free) && free >= 0 ? free : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function isDirWritable(dir: string): boolean {
+  const probe = path.join(dir, `.probe-${process.pid}-${Date.now()}`);
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(probe, 'ok', { mode: 0o600 });
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sweepStaleTempEntries(baseDir: string, maxAgeMs = 30 * 60_000): void {
+  try {
+    const now = Date.now();
+    for (const name of fs.readdirSync(baseDir)) {
+      if (!name.startsWith('hylium-') && !name.startsWith('wa-')) continue;
+      const full = path.join(baseDir, name);
+      try {
+        const st = fs.statSync(full);
+        if (now - st.mtimeMs > maxAgeMs) {
+          fs.rmSync(full, { recursive: true, force: true });
+        }
+      } catch {
+        // Ignore entries removed concurrently
+      }
+    }
+  } catch {
+    // Ignore unreadable dir
+  }
+}
+
+export function resolveBestTempDir(forceRefresh = false): string {
+  if (!initialOsTmpDir) {
+    initialOsTmpDir = os.tmpdir();
+  }
+  if (activeTempDirCache && !forceRefresh && fs.existsSync(activeTempDirCache)) {
+    return activeTempDirCache;
+  }
+
+  const dbPath = path.resolve(process.cwd(), process.env.SQLITE_DB_PATH || './data/bot.sqlite');
+  const rawCandidates = [
+    process.env.HYLIUM_TMP_DIR?.trim() || '',
+    path.join(path.dirname(dbPath), '.tmp'),
+    path.resolve(process.cwd(), '.tmp'),
+    '/var/tmp',
+    initialOsTmpDir,
+  ].filter(Boolean);
+
+  const uniqueCandidates: string[] = [];
+  const seen = new Set<string>();
+  for (const c of rawCandidates) {
+    const abs = path.resolve(c);
+    if (!seen.has(abs)) {
+      seen.add(abs);
+      uniqueCandidates.push(abs);
+    }
+  }
+
+  let bestDir = initialOsTmpDir;
+  let bestFree = -1;
+  const diag: string[] = [];
+
+  for (const dir of uniqueCandidates) {
+    if (!isDirWritable(dir)) continue;
+    const freeBytes = getFreeBytesForDir(dir);
+    diag.push(`${dir}=${freeBytes >= 0 ? `${formatMb(freeBytes)}MB` : 'ok'}`);
+    // Prefer candidate with strictly larger free space (or first writable disk path when statfs is unavailable)
+    if (freeBytes > bestFree || (bestFree === -1 && freeBytes === -1 && bestDir === initialOsTmpDir)) {
+      bestFree = freeBytes;
+      bestDir = dir;
+    }
+  }
+
+  activeTempDirCache = bestDir;
+  // Redirect TMPDIR/TMP/TEMP so Baileys (-enc upload temp files), ffmpeg, yt-dlp, and os.tmpdir()
+  // all use the largest writable volume instead of a small /tmp tmpfs mount.
+  process.env.TMPDIR = bestDir;
+  process.env.TMP = bestDir;
+  process.env.TEMP = bestDir;
+
+  sweepStaleTempEntries(bestDir);
+
+  if (forceRefresh || diag.length > 0) {
+    console.log(
+      `[Storage] temp=${bestDir} libre=${bestFree >= 0 ? `${(bestFree / 1024 / 1024).toFixed(1)} MB` : 'desconocido'} | ${diag.join(', ')}`
+    );
+  }
+
+  return bestDir;
+}
+
+export function createTempJobDir(prefix: string): string {
+  const base = resolveBestTempDir();
+  return fs.mkdtempSync(path.join(base, prefix));
+}
+
 export const MAX_INLINE_MEDIA_MB = Math.max(10, Math.min(95, Number(process.env.YT_MAX_MEDIA_MB) || 55));
 export const MAX_INLINE_MEDIA_BYTES = MAX_INLINE_MEDIA_MB * 1024 * 1024;
 
@@ -56,7 +167,7 @@ export function sanitizeMp4Filename(title: string, fallback = 'video'): string {
   return `${base}.mp4`;
 }
 
-export function checkDiskSpaceForBytes(dir: string, requiredBytes: number): { ok: boolean; freeBytes?: number } {
+export function checkDiskSpaceForBytes(dir: string, requiredBytes: number): { ok: boolean; freeBytes?: number; checkedDir?: string } {
   try {
     if (typeof fs.statfsSync !== 'function') return { ok: true };
     const stat = fs.statfsSync(dir);
@@ -64,7 +175,7 @@ export function checkDiskSpaceForBytes(dir: string, requiredBytes: number): { ok
     if (!Number.isFinite(freeBytes) || freeBytes <= 0) return { ok: true };
     // Keep at least 64 MB breathing room + 15% overhead for Baileys encrypted upload temp file
     const needed = Math.ceil(requiredBytes * 1.15) + 64 * 1024 * 1024;
-    return { ok: freeBytes >= needed, freeBytes };
+    return { ok: freeBytes >= needed, freeBytes, checkedDir: dir };
   } catch {
     return { ok: true };
   }
@@ -226,11 +337,12 @@ async function downloadSingleStreamToFile(
     }
 
     if (contentLen > 20 * 1024 * 1024) {
-      const space = checkDiskSpaceForBytes(path.dirname(destPath), contentLen);
+      const targetDir = path.dirname(destPath);
+      const space = checkDiskSpaceForBytes(targetDir, contentLen);
       if (!space.ok) {
         res.body.cancel().catch(() => {});
         throw new Error(
-          `Espacio insuficiente en disco para descargar ${formatMb(contentLen)} MB` +
+          `Espacio insuficiente en disco (${space.checkedDir || targetDir}) para descargar ${formatMb(contentLen)} MB` +
             (space.freeBytes ? ` (${formatMb(space.freeBytes)} MB libres).` : '.')
         );
       }
@@ -380,10 +492,11 @@ export async function downloadToFileChunked(
   }
 
   if (probe.totalBytes && probe.totalBytes > 20 * 1024 * 1024) {
-    const space = checkDiskSpaceForBytes(path.dirname(destPath), probe.totalBytes);
+    const targetDir = path.dirname(destPath);
+    const space = checkDiskSpaceForBytes(targetDir, probe.totalBytes);
     if (!space.ok) {
       throw new Error(
-        `Espacio insuficiente en disco para descargar ${formatMb(probe.totalBytes)} MB` +
+        `Espacio insuficiente en disco (${space.checkedDir || targetDir}) para descargar ${formatMb(probe.totalBytes)} MB` +
           (space.freeBytes ? ` (${formatMb(space.freeBytes)} MB libres).` : '.')
       );
     }
@@ -510,7 +623,7 @@ export async function downloadBufferChunked(
   url: string,
   options: ChunkedDownloadOptions
 ): Promise<{ buffer: Buffer; contentType: string; usedChunks: boolean; chunksCount: number }> {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hylium-dl-'));
+  const tmpDir = createTempJobDir('hylium-dl-');
   const tmpFile = path.join(tmpDir, 'payload.bin');
   try {
     const result = await downloadToFileChunked(url, tmpFile, options);

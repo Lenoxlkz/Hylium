@@ -8,6 +8,7 @@ import yts from 'yt-search';
 import { Innertube, ClientType, Platform } from 'youtubei.js';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
+  createTempJobDir,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
   MAX_DOC_MEDIA_MB,
@@ -938,7 +939,7 @@ export async function downloadYouTubeVideo(queryOrUrl: string): Promise<Download
     );
   }
 
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-ytv-'));
+  const jobDir = createTempJobDir('wa-ytv-');
   let keepJobDir = false;
   try {
     let sourcePath = '';
@@ -1209,7 +1210,7 @@ export async function downloadYouTubeVoiceNote(queryOrUrl: string): Promise<Down
     );
   }
 
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-yta-'));
+  const jobDir = createTempJobDir('wa-yta-');
   try {
     let sourcePath = '';
     let engine: 'yt-dlp' | 'innertube' = 'innertube';

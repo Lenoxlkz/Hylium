@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseCookiesInput } from './cookieUtils.js';
 import {
+  createTempJobDir,
   downloadBufferChunked,
   downloadToFileChunked,
   MAX_DOC_MEDIA_BYTES,
@@ -1059,7 +1060,7 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
         const spec = specs[idx];
         try {
           if (isSingle && spec.type === 'video') {
-            const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-fbv-'));
+            const jobDir = createTempJobDir('wa-fbv-');
             let keepJobDir = false;
             try {
               const tmpMp4 = path.join(jobDir, 'v.mp4');
@@ -1194,7 +1195,7 @@ export async function downloadFacebookMedia(rawInput: string): Promise<Downloade
 
   // Optional yt-dlp fallback
   if (hasYtDlp) {
-    const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-fbyt-'));
+    const jobDir = createTempJobDir('wa-fbyt-');
     let keepJobDir = false;
     try {
       const sourcePath = await runYtDlpFacebook(target.url, jobDir, 'video');
@@ -1279,7 +1280,7 @@ export async function downloadFacebookVoiceNote(rawInput: string): Promise<Downl
     );
   }
 
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-fba-'));
+  const jobDir = createTempJobDir('wa-fba-');
   try {
     let sourcePath = '';
     let meta: FacebookMeta = {
